@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +15,6 @@ import (
 
 	"github.com/tggo/claude-agent-go/claudecli"
 	"github.com/tggo/claude-agent-go/internal/cliout"
-	"github.com/tggo/claude-agent-go/internal/procgroup"
 	"github.com/tggo/claude-agent-go/recording"
 	"github.com/tggo/claude-agent-go/transport"
 )
@@ -147,10 +145,10 @@ type Result struct {
 // the read loop.
 type ProgressFunc func(ev claudecli.StreamEvent, eventNum int)
 
-// buildCmd assembles the *exec.Cmd via the configured transport: argv, working
-// dir, environment, and stdin prompt. The caller wires stdout/stderr and runs
-// it. The command is NOT context-bound — teardown is owned by startTeardown.
-func (r *Runner) buildCmd(ctx context.Context, in Input, mode outputMode) (*exec.Cmd, string) {
+// launchOpts assembles the CLI argv and the transport options (working dir,
+// environment, remote-teardown tag) for one run. The prompt is not in the argv:
+// startTeardown streams it over stdin.
+func (r *Runner) launchOpts(in Input, mode outputMode) ([]string, transport.CommandOpts) {
 	args := r.buildArgs(in, mode)
 
 	var env []string
@@ -166,38 +164,33 @@ func (r *Runner) buildCmd(ctx context.Context, in Input, mode outputMode) (*exec
 	if _, ok := r.cfg.Transport.(transport.Terminator); ok {
 		runID = transport.NewRunID()
 	}
-
-	cmd := r.cfg.Transport.Command(ctx, args, transport.CommandOpts{
-		WorkDir: in.WorkDir,
-		Env:     env,
-		RunID:   runID,
-	})
-	cmd.Stdin = strings.NewReader(in.Prompt)
-	return cmd, runID
+	return args, transport.CommandOpts{WorkDir: in.WorkDir, Env: env, RunID: runID}
 }
 
-// teardown owns stopping one run. kill stops the local process group
-// (SIGTERM, then SIGKILL after killGrace) AND, for transports implementing
+// teardown owns stopping one run. kill stops the process (for local commands
+// its process group: SIGTERM, then SIGKILL after killGrace) AND, for transports implementing
 // transport.Terminator, the remote process — killing only the local ssh/docker
 // client would leave claude running on the far side.
 type teardown struct {
 	r        *Runner
-	cmd      *exec.Cmd
+	proc     transport.Process
 	runID    string
 	procDone chan struct{}
 	wg       sync.WaitGroup
 	once     sync.Once
 }
 
-// startTeardown puts cmd in its own process group, starts it, and tears it down
-// when cmdCtx is done (timeout/cancel). Callers must call finish() once
-// cmd.Wait() returns.
-func (r *Runner) startTeardown(cmdCtx context.Context, cmd *exec.Cmd, runID string) (*teardown, error) {
-	procgroup.Setup(cmd)
-	if err := cmd.Start(); err != nil {
+// startTeardown starts the run through the transport, with the prompt on
+// stdin, and tears it down when cmdCtx is done (timeout/cancel). Callers must
+// call finish() once t.proc.Wait() returns.
+func (r *Runner) startTeardown(cmdCtx context.Context, in Input, mode outputMode, stdio transport.Stdio) (*teardown, error) {
+	args, opt := r.launchOpts(in, mode)
+	stdio.Stdin = strings.NewReader(in.Prompt)
+	proc, err := transport.Start(cmdCtx, r.cfg.Transport, args, opt, stdio)
+	if err != nil {
 		return nil, err
 	}
-	t := &teardown{r: r, cmd: cmd, runID: runID, procDone: make(chan struct{})}
+	t := &teardown{r: r, proc: proc, runID: opt.RunID, procDone: make(chan struct{})}
 	t.wg.Add(1)
 	go func() {
 		defer t.wg.Done()
@@ -243,7 +236,7 @@ func (t *teardown) kill() {
 				}
 			}()
 		}
-		procgroup.KillGraceful(t.cmd, killGrace, t.procDone)
+		t.proc.Stop(killGrace, t.procDone)
 		rw.Wait()
 	})
 }
@@ -261,18 +254,15 @@ func (r *Runner) Run(ctx context.Context, in Input) (res *Result, err error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
 	defer cancel()
 
-	cmd, runID := r.buildCmd(cmdCtx, in, modePlain)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = r.stderrWriter(&stderr)
 
 	r.cfg.Logger.Info("claude cli: run", "mode", "plain", "model", r.modelOf(in), "work_dir", in.WorkDir, "prompt_len", len(in.Prompt))
 
-	td, err := r.startTeardown(cmdCtx, cmd, runID)
+	td, err := r.startTeardown(cmdCtx, in, modePlain, transport.Stdio{Stdout: &stdout, Stderr: r.stderrWriter(&stderr)})
 	if err != nil {
 		return nil, &CLINotFoundError{Binary: r.cfg.Binary, Err: err}
 	}
-	err = cmd.Wait()
+	err = td.proc.Wait()
 	td.finish()
 	if err != nil {
 		if cmdCtx.Err() == context.DeadlineExceeded {
@@ -281,7 +271,7 @@ func (r *Runner) Run(ctx context.Context, in Input) (res *Result, err error) {
 		if cmdCtx.Err() != nil {
 			return nil, fmt.Errorf("claude cli cancelled: %w", cmdCtx.Err())
 		}
-		return nil, processError(cmd, stdout.Bytes(), stderr.Bytes(), err)
+		return nil, processError(td.proc, stdout.Bytes(), stderr.Bytes(), err)
 	}
 
 	return &Result{
@@ -303,18 +293,15 @@ func (r *Runner) RunJSON(ctx context.Context, in Input) (res *Result, err error)
 	cmdCtx, cancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
 	defer cancel()
 
-	cmd, runID := r.buildCmd(cmdCtx, in, modeJSON)
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = r.stderrWriter(&stderr)
 
 	r.cfg.Logger.Info("claude cli: run", "mode", "json", "model", r.modelOf(in), "work_dir", in.WorkDir, "prompt_len", len(in.Prompt))
 
-	td, err := r.startTeardown(cmdCtx, cmd, runID)
+	td, err := r.startTeardown(cmdCtx, in, modeJSON, transport.Stdio{Stdout: &stdout, Stderr: r.stderrWriter(&stderr)})
 	if err != nil {
 		return nil, &CLINotFoundError{Binary: r.cfg.Binary, Err: err}
 	}
-	err = cmd.Wait()
+	err = td.proc.Wait()
 	td.finish()
 	if err != nil {
 		if cmdCtx.Err() == context.DeadlineExceeded {
@@ -323,7 +310,7 @@ func (r *Runner) RunJSON(ctx context.Context, in Input) (res *Result, err error)
 		if cmdCtx.Err() != nil {
 			return nil, fmt.Errorf("claude cli cancelled: %w", cmdCtx.Err())
 		}
-		return nil, processError(cmd, stdout.Bytes(), stderr.Bytes(), err)
+		return nil, processError(td.proc, stdout.Bytes(), stderr.Bytes(), err)
 	}
 
 	resultText, meta, err := claudecli.ParseOutput(stdout.Bytes())
@@ -355,20 +342,15 @@ func (r *Runner) RunStream(ctx context.Context, in Input, progress ProgressFunc)
 	cmdCtx, cancel := context.WithTimeout(ctx, r.cfg.ProcessTimeout)
 	defer cancel()
 
-	cmd, runID := r.buildCmd(cmdCtx, in, modeStream)
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("create stdout pipe: %w", err)
-	}
 	var stderr bytes.Buffer
-	cmd.Stderr = r.stderrWriter(&stderr)
 
 	r.cfg.Logger.Info("claude cli: run", "mode", "stream", "model", r.modelOf(in), "work_dir", in.WorkDir, "prompt_len", len(in.Prompt))
 
-	td, err := r.startTeardown(cmdCtx, cmd, runID)
+	td, err := r.startTeardown(cmdCtx, in, modeStream, transport.Stdio{Stderr: r.stderrWriter(&stderr)})
 	if err != nil {
 		return nil, &CLINotFoundError{Binary: r.cfg.Binary, Err: err}
 	}
+	stdoutPipe := td.proc.Stdout()
 
 	rec := r.openRecorder(ctx, in, start)
 	defer func() {
@@ -440,7 +422,7 @@ scan:
 		}
 	}
 
-	waitErr := cmd.Wait()
+	waitErr := td.proc.Wait()
 	td.finish()
 	if abortErr != nil {
 		text, _ := claudecli.ExtractTextFromStream(allLines)
@@ -470,7 +452,7 @@ scan:
 			}
 			return partial, fmt.Errorf("claude cli cancelled: %w", cmdCtx.Err())
 		}
-		pe := processError(cmd, tailBytes(allLines, 20), stderr.Bytes(), waitErr)
+		pe := processError(td.proc, tailBytes(allLines, 20), stderr.Bytes(), waitErr)
 		pe.SessionID = sessionID
 		return nil, pe
 	}
@@ -583,13 +565,13 @@ func (r *Runner) stderrWriter(buf *bytes.Buffer) io.Writer {
 
 // processError builds the error for a non-zero exit, carrying every diagnostic
 // available: both streams and the OS's record of the process. cmd must already
-// have been waited on, so cmd.ProcessState is populated.
-func processError(cmd *exec.Cmd, stdout, stderr []byte, err error) *ProcessError {
+// have been waited on, so proc.State() is populated (nil off-host).
+func processError(proc transport.Process, stdout, stderr []byte, err error) *ProcessError {
 	return &ProcessError{
 		ExitCode:     exitCodeOf(err),
 		Stderr:       sanitizeOutput(stderr),
 		Stdout:       sanitizeTail(stdout),
-		ProcessState: cmd.ProcessState,
+		ProcessState: proc.State(),
 		Err:          err,
 	}
 }

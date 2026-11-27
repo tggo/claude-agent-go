@@ -33,7 +33,6 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -41,7 +40,6 @@ import (
 
 	"github.com/tggo/claude-agent-go/claudecli"
 	"github.com/tggo/claude-agent-go/internal/cliout"
-	"github.com/tggo/claude-agent-go/internal/procgroup"
 	"github.com/tggo/claude-agent-go/transport"
 )
 
@@ -150,7 +148,7 @@ type Turn struct {
 // from other goroutines.
 type Client struct {
 	cfg        Config
-	cmd        *exec.Cmd
+	proc       transport.Process
 	stdin      io.WriteCloser
 	stderrTail *tailBuffer
 	events     chan *claudecli.StreamEvent
@@ -205,38 +203,30 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if _, ok := cfg.Transport.(transport.Terminator); ok {
 		runID = transport.NewRunID()
 	}
-	cmd := cfg.Transport.Command(ctx, args, transport.CommandOpts{
-		WorkDir: cfg.WorkDir,
-		Env:     env,
-		RunID:   runID,
-	})
-	procgroup.Setup(cmd)
-
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("stdout pipe: %w", err)
-	}
 	// Always retain the stderr tail so a dead session can say why it died; then
 	// either hand lines to the caller's callback or keep the historical
 	// passthrough to the parent's stderr.
 	stderrTail := &tailBuffer{}
+	var stderr io.Writer
 	if cfg.StderrFunc != nil {
-		cmd.Stderr = io.MultiWriter(stderrTail, &cliout.LineWriter{Fn: cfg.StderrFunc})
+		stderr = io.MultiWriter(stderrTail, &cliout.LineWriter{Fn: cfg.StderrFunc})
 	} else {
-		cmd.Stderr = io.MultiWriter(stderrTail, os.Stderr)
+		stderr = io.MultiWriter(stderrTail, os.Stderr)
 	}
 
-	if err := cmd.Start(); err != nil {
+	proc, err := transport.Start(ctx, cfg.Transport, args, transport.CommandOpts{
+		WorkDir: cfg.WorkDir,
+		Env:     env,
+		RunID:   runID,
+	}, transport.Stdio{Stderr: stderr})
+	if err != nil {
 		return nil, fmt.Errorf("start claude: %w", err)
 	}
+	stdin, stdout := proc.Stdin(), proc.Stdout()
 
 	c := &Client{
 		cfg:           cfg,
-		cmd:           cmd,
+		proc:          proc,
 		runID:         runID,
 		stdin:         stdin,
 		stderrTail:    stderrTail,
@@ -379,7 +369,7 @@ func (c *Client) readLoop(stdout io.Reader) {
 			c.enqueue(ev)
 		}
 	}
-	werr := c.cmd.Wait()
+	werr := c.proc.Wait()
 	c.waitOnce.Do(func() { c.waitErr = werr })
 	c.failPending(fmt.Errorf("process ended"))
 	c.qmu.Lock()
@@ -516,7 +506,7 @@ func (c *Client) Close() error {
 		var rw sync.WaitGroup
 		rw.Add(1)
 		go func() { defer rw.Done(); c.terminateRemote() }()
-		procgroup.KillGraceful(c.cmd, 2*time.Second, c.done)
+		c.proc.Stop(2*time.Second, c.done)
 		<-c.done
 		rw.Wait()
 		return c.exitErr()
