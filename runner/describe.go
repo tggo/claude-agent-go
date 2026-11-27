@@ -21,6 +21,7 @@ type Effective struct {
 	Label          string      `json:"label,omitempty"`
 	Model          string      `json:"model"`
 	AllowedTools   []string    `json:"allowed_tools,omitempty"`
+	Lockdown       []string    `json:"lockdown_servers,omitempty"`
 	MaxTurns       int         `json:"max_turns"`
 	MaxBudgetUSD   string      `json:"max_budget_usd,omitempty"`
 	TimeoutMS      int64       `json:"timeout_ms"`
@@ -54,6 +55,7 @@ func (r *Runner) Effective(in Input) Effective {
 	e := Effective{
 		Prompt: in.Prompt, Label: in.Label, Model: r.modelOf(in),
 		AllowedTools: append([]string(nil), r.cfg.AllowedTools...),
+		Lockdown:     append([]string(nil), r.cfg.LockdownServers...),
 		MaxTurns:     r.cfg.MaxTurns, MaxBudgetUSD: r.cfg.MaxBudgetUSD,
 		TimeoutMS: r.cfg.ProcessTimeout.Milliseconds(), PermissionMode: in.PermissionMode,
 		SkipPerms: r.cfg.skipPermissions, WorkDir: in.WorkDir, SystemPrompt: in.SystemPrompt,

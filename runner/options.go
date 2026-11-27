@@ -45,6 +45,12 @@ type Config struct {
 	// non-interactive execution).
 	AllowedTools []string
 
+	// LockdownServers, when non-nil, switches the run to MCP-only tools: no
+	// built-in tool at all (--tools ""), no MCP server except those in
+	// --mcp-config (--strict-mcp-config), and an allow-list of
+	// mcp__<server>__* for each name here. See WithToolLockdown.
+	LockdownServers []string
+
 	// SkipPermissions controls the --dangerously-skip-permissions flag.
 	// Defaults to true (required for headless runs). Set a pointer to false
 	// via WithSkipPermissions to disable.
@@ -123,6 +129,16 @@ func WithTimeout(d time.Duration) Option { return func(c *Config) { c.ProcessTim
 // WithAllowedTools restricts the tool whitelist.
 func WithAllowedTools(tools ...string) Option {
 	return func(c *Config) { c.AllowedTools = tools }
+}
+
+// WithToolLockdown limits the agent to the tools of the named MCP servers:
+// every built-in tool (Bash, Read, Write, Edit, WebFetch, …) is removed from
+// the session and MCP servers not given via Input.MCPConfigPath are ignored.
+// With no names the agent has no tools at all.
+func WithToolLockdown(servers ...string) Option {
+	return func(c *Config) {
+		c.LockdownServers = append([]string{}, servers...)
+	}
 }
 
 // WithSkipPermissions toggles --dangerously-skip-permissions (default true).

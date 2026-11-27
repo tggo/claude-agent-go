@@ -79,6 +79,12 @@ func (r *Runner) buildArgs(in Input, mode outputMode) []string {
 	for _, tool := range r.cfg.AllowedTools {
 		args = append(args, flagAllowedTools, tool)
 	}
+	if r.cfg.LockdownServers != nil {
+		args = append(args, "--tools", "", "--strict-mcp-config")
+		for _, srv := range r.cfg.LockdownServers {
+			args = append(args, flagAllowedTools, "mcp__"+srv+"__*")
+		}
+	}
 	for _, d := range in.AddDirs {
 		args = append(args, "--add-dir", d)
 	}
