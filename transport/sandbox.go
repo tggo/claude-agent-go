@@ -117,7 +117,7 @@ var AnthropicHosts = []string{
 const (
 	DefaultCPUs     = 2.0
 	DefaultMemoryMB = 4096
-	DefaultPIDs     = 512
+	DefaultPIDs     = 1024
 	DefaultUser     = "1000"
 )
 
