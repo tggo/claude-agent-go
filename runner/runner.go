@@ -155,6 +155,9 @@ func (r *Runner) launchOpts(in Input, mode outputMode) ([]string, transport.Comm
 	if r.cfg.Entrypoint != "" {
 		env = append(env, "CLAUDE_CODE_ENTRYPOINT="+r.cfg.Entrypoint)
 	}
+	if r.cfg.APIRetries != nil {
+		env = append(env, fmt.Sprintf("CLAUDE_CODE_MAX_RETRIES=%d", *r.cfg.APIRetries))
+	}
 	env = append(env, r.cfg.Env...)
 	env = append(env, in.Env...)
 
@@ -310,6 +313,9 @@ func (r *Runner) RunJSON(ctx context.Context, in Input) (res *Result, err error)
 		if cmdCtx.Err() != nil {
 			return nil, fmt.Errorf("claude cli cancelled: %w", cmdCtx.Err())
 		}
+		if ae := authErrorOf(stdout.Bytes()); ae != nil {
+			return nil, ae
+		}
 		return nil, processError(td.proc, stdout.Bytes(), stderr.Bytes(), err)
 	}
 
@@ -325,8 +331,24 @@ func (r *Runner) RunJSON(ctx context.Context, in Input) (res *Result, err error)
 		res.NumTurns = meta.NumTurns
 		res.IsError = meta.IsError
 		res.Subtype = meta.Subtype
+		if st, ok := claudecli.AuthStatus(meta.APIErrorStatus); ok {
+			return res, &claudecli.AuthError{Status: st, SessionID: meta.SessionID}
+		}
 	}
 	return res, nil
+}
+
+// authErrorOf reads a json-mode stdout and returns an AuthError when its
+// result carries api_error_status 401/403, else nil.
+func authErrorOf(stdout []byte) *claudecli.AuthError {
+	_, meta, err := claudecli.ParseOutput(stdout)
+	if err != nil || meta == nil {
+		return nil
+	}
+	if st, ok := claudecli.AuthStatus(meta.APIErrorStatus); ok {
+		return &claudecli.AuthError{Status: st, SessionID: meta.SessionID}
+	}
+	return nil
 }
 
 // RunStream executes the CLI in stream-json mode, invoking progress per event.
@@ -402,6 +424,11 @@ scan:
 		}
 		if status, ok := ev.AuthFailure(); ok {
 			// The CLI would retry a rejected key for minutes; stop now.
+			abort(&claudecli.AuthError{Status: status, SessionID: sessionID})
+			break scan
+		}
+		if status, ok := ev.ResultAuthFailure(); ok {
+			// Retries exhausted (or WithAPIRetries(0)): the key was rejected.
 			abort(&claudecli.AuthError{Status: status, SessionID: sessionID})
 			break scan
 		}

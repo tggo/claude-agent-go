@@ -104,13 +104,25 @@ func TestIntegrationDockerSandboxBadKeyFailsFast(t *testing.T) {
 		Engine: e, Routes: []transport.GatewayRoute{route}, GatewayImage: transport.DefaultGatewayImage,
 	}
 	t.Cleanup(func() { _ = sb.Down(context.Background()) })
-	r := New(WithTransport(sb), WithModel("haiku"), WithMaxTurns(1), WithTimeout(3*time.Minute), WithToolLockdown())
-	start := time.Now()
-	_, err := r.RunStream(ctx, Input{WorkDir: ws, Prompt: "hi"}, nil)
-	if ae, ok := claudecli.IsAuthError(err); !ok || ae.Status != 401 {
-		t.Fatalf("err = %v, want AuthError 401", err)
+	opts := []Option{WithTransport(sb), WithModel("haiku"), WithMaxTurns(1), WithTimeout(3 * time.Minute), WithToolLockdown()}
+	check := func(t *testing.T, start time.Time, err error) {
+		if ae, ok := claudecli.IsAuthError(err); !ok || ae.Status != 401 {
+			t.Fatalf("err = %v, want AuthError 401", err)
+		}
+		if d := time.Since(start); d > 30*time.Second {
+			t.Fatalf("took %s", d)
+		}
 	}
-	if d := time.Since(start); d > 30*time.Second {
-		t.Fatalf("took %s", d)
-	}
+	// Stream mode sees the first api_retry, with the CLI's default retries.
+	t.Run("stream", func(t *testing.T) {
+		start := time.Now()
+		_, err := New(opts...).RunStream(ctx, Input{WorkDir: ws, Prompt: "hi"}, nil)
+		check(t, start, err)
+	})
+	// JSON mode gets no event; WithAPIRetries(0) makes the 401 final at once.
+	t.Run("json", func(t *testing.T) {
+		start := time.Now()
+		_, err := New(append(opts, WithAPIRetries(0))...).RunJSON(ctx, Input{WorkDir: ws, Prompt: "hi"})
+		check(t, start, err)
+	})
 }

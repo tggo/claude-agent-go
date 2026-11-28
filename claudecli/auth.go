@@ -23,6 +23,34 @@ func (e *StreamEvent) AuthFailure() (status int, ok bool) {
 	return r.Status, true
 }
 
+// AuthStatus reads an api_error_status value (number or string, as the CLI
+// emits it in result objects) and reports whether it is a 401 or 403.
+func AuthStatus(v json.RawMessage) (status int, ok bool) {
+	var n int
+	if json.Unmarshal(v, &n) != nil {
+		var s string
+		if json.Unmarshal(v, &s) != nil || json.Unmarshal([]byte(s), &n) != nil {
+			return 0, false
+		}
+	}
+	return n, n == 401 || n == 403
+}
+
+// ResultAuthFailure reports whether this is a result event whose
+// api_error_status is 401 or 403.
+func (e *StreamEvent) ResultAuthFailure() (status int, ok bool) {
+	if !e.IsResult() {
+		return 0, false
+	}
+	var r struct {
+		Status json.RawMessage `json:"api_error_status"`
+	}
+	if json.Unmarshal(e.Raw, &r) != nil {
+		return 0, false
+	}
+	return AuthStatus(r.Status)
+}
+
 // AuthError is returned when the API rejected the credentials (401/403) and
 // the run was stopped instead of waiting out the CLI's retries. Not retryable.
 type AuthError struct {

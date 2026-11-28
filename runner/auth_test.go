@@ -37,3 +37,42 @@ func TestRunStreamKeepsTransientRetries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ok", res.ResultText)
 }
+
+const authResult = `{"type":"result","subtype":"success","is_error":true,"api_error_status":401,"result":"Invalid API key","session_id":"sess-x"}`
+
+func TestWithAPIRetriesSetsEnv(t *testing.T) {
+	bin := shFake(t, `echo "retries=$CLAUDE_CODE_MAX_RETRIES"`)
+	res, err := New(WithBinary(bin), WithAPIRetries(0)).Run(context.Background(), Input{Prompt: "x"})
+	require.NoError(t, err)
+	assert.Equal(t, "retries=0", res.Response)
+	res, err = New(WithBinary(bin)).Run(context.Background(), Input{Prompt: "x"})
+	require.NoError(t, err)
+	assert.Equal(t, "retries=", res.Response, "unset by default: the CLI keeps its own retries")
+	assert.Equal(t, 3, *New(WithAPIRetries(3)).Effective(Input{}).APIRetries)
+}
+
+func TestRunJSONAuthError(t *testing.T) {
+	for name, exit := range map[string]string{"exit1": "exit 1", "exit0": "exit 0"} {
+		t.Run(name, func(t *testing.T) {
+			bin := shFake(t, "echo '"+authResult+"'\n"+exit)
+			_, err := New(WithBinary(bin)).RunJSON(context.Background(), Input{Prompt: "x"})
+			ae, ok := claudecli.IsAuthError(err)
+			require.True(t, ok, "err = %v", err)
+			assert.Equal(t, 401, ae.Status)
+			assert.Equal(t, "sess-x", ae.SessionID)
+		})
+	}
+	// A non-auth failure stays a ProcessError.
+	bin := shFake(t, `echo '{"type":"result","is_error":true,"api_error_status":500}'`+"\nexit 1")
+	_, err := New(WithBinary(bin)).RunJSON(context.Background(), Input{Prompt: "x"})
+	_, isPE := IsProcessError(err)
+	assert.True(t, isPE, "err = %v", err)
+}
+
+func TestRunStreamResultAuthError(t *testing.T) {
+	bin := shFake(t, initLine+"\necho '"+authResult+"'")
+	_, err := New(WithBinary(bin)).RunStream(context.Background(), Input{Prompt: "x"}, nil)
+	ae, ok := claudecli.IsAuthError(err)
+	require.True(t, ok, "err = %v", err)
+	assert.Equal(t, 401, ae.Status)
+}

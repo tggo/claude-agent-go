@@ -35,3 +35,20 @@ func TestAuthError(t *testing.T) {
 		t.Fatal("false positive")
 	}
 }
+
+func TestAuthStatus(t *testing.T) {
+	for in, want := range map[string]bool{`401`: true, `"403"`: true, `429`: false, `"x"`: false, `null`: false, ``: false} {
+		if _, ok := AuthStatus([]byte(in)); ok != want {
+			t.Errorf("%q: %v", in, ok)
+		}
+	}
+	ev := ParseStreamLine([]byte(`{"type":"result","is_error":true,"api_error_status":401}`))
+	if st, ok := ev.ResultAuthFailure(); !ok || st != 401 {
+		t.Fatal(st, ok)
+	}
+	for _, l := range []string{`{"type":"assistant","api_error_status":401}`, `{"type":"result","api_error_status":500}`} {
+		if _, ok := ParseStreamLine([]byte(l)).ResultAuthFailure(); ok {
+			t.Error(l)
+		}
+	}
+}

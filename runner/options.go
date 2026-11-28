@@ -51,6 +51,11 @@ type Config struct {
 	// mcp__<server>__* for each name here. See WithToolLockdown.
 	LockdownServers []string
 
+	// APIRetries, when non-nil, caps the CLI's own API retries
+	// (CLAUDE_CODE_MAX_RETRIES; the CLI default is 10, with backoff over
+	// minutes). 0 makes every API error final at once. See WithAPIRetries.
+	APIRetries *int
+
 	// SkipPermissions controls the --dangerously-skip-permissions flag.
 	// Defaults to true (required for headless runs). Set a pointer to false
 	// via WithSkipPermissions to disable.
@@ -129,6 +134,15 @@ func WithTimeout(d time.Duration) Option { return func(c *Config) { c.ProcessTim
 // WithAllowedTools restricts the tool whitelist.
 func WithAllowedTools(tools ...string) Option {
 	return func(c *Config) { c.AllowedTools = tools }
+}
+
+// WithAPIRetries caps how often the CLI itself retries a failed API call
+// (CLAUDE_CODE_MAX_RETRIES). It covers every API error, transient ones too:
+// lower it in tests and CI to fail fast (a bad key is final at once), keep the
+// CLI default in production, or rely on RunJSONWithRetry/RunStreamWithRetry
+// for whole-run retries instead.
+func WithAPIRetries(n int) Option {
+	return func(c *Config) { c.APIRetries = &n }
 }
 
 // WithToolLockdown limits the agent to the tools of the named MCP servers:
