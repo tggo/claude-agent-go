@@ -1,0 +1,144 @@
+# Sandboxes
+
+Run each agent in its own isolated box: it sees only its workspace and the
+folders you list, reaches only the hosts you allow, and never holds your API
+key. Several agents on one machine can work in parallel with their own
+resources and dependencies without stepping on each other.
+
+One backend-neutral spec, `transport.Sandbox`, and three backends:
+
+| | `DockerSandbox` | `AppleSandbox` | `SbxSandbox` |
+|---|---|---|---|
+| Runtime | Docker Engine API (no docker CLI) | Apple `container` (macOS 26+) | sbx microVMs |
+| Isolation boundary | container on the shared kernel of Docker's VM | one lightweight VM per container | one microVM per sandbox |
+| Lifetime | fresh container per run | fresh container per run | one VM per sandbox name (per repo), reused |
+| Allow-list + secrets | our gateway (`cmd/cag-gateway`) beside the agent | our gateway, agent pinned to one route to it | sbx's own policy engine and proxy |
+| Needs | Docker | `container system start` | `sbx login`, a global `sbx policy init` |
+| Reference image | `sandbox/Dockerfile` | `sandbox/Dockerfile` (imported into `container`) | `sandbox/Dockerfile.sbx` |
+
+When to pick which:
+
+- **Docker**: the default. Everyone has it, a run starts in 1–2 s, and you get
+  every hardening knob (pids, no-new-privileges, read-only root, caps).
+- **sbx**: the agent runs untrusted or risky code and you want a hypervisor
+  boundary, or you want one warm VM per repo with its dependencies installed.
+- **Apple container**: a VM per run on a Mac without Docker Desktop or an sbx
+  account.
+
+## The spec
+
+```go
+sb := transport.Sandbox{
+	Name:  transport.NameFor("agent", "/path/to/repo"), // stable per repo
+	Image: "claude-agent-go/agent:2.1.332",
+	Workspace: transport.Workspace{HostPath: "/path/to/repo"}, // Mode: WorkspaceClone for a private copy
+	Mounts:    []transport.Mount{{HostPath: "/path/to/docs"}},  // read-only unless Writable
+	Network: transport.Network{
+		Mode:  transport.NetAllow, // NetNone (default), NetAllow, NetOpen
+		Allow: transport.AnthropicHosts,
+	},
+	CPUs: 2, MemoryMB: 4096, PIDs: 1024, // the defaults
+}
+```
+
+`Normalize` fills hardened defaults: non-root uid 1000, read-only root
+filesystem, tmpfs `/tmp` and `$HOME`, all capabilities dropped, no network.
+Mounts appear at their host path inside the sandbox. In clone mode the host
+checkout is mounted read-only at `/run/sandbox/source` and the agent works on
+a private `git clone`, so its changes leave only by `git push`.
+
+## Docker
+
+```go
+r := runner.New(runner.WithTransport(transport.DockerSandbox{
+	Sandbox:      sb,
+	Routes:       []transport.GatewayRoute{transport.AnthropicRoute(os.Getenv("ANTHROPIC_API_KEY"))},
+	GatewayImage: transport.DefaultGatewayImage,
+}))
+res, err := r.RunJSON(ctx, runner.Input{WorkDir: "/path/to/repo", Prompt: "Run the tests."})
+```
+
+Under `NetAllow` the agent sits on an internal Docker network with no route
+out. Its only exit is the gateway container: HTTP CONNECT to the allow-list,
+plus routes like `/r/anthropic/` that add the real key on the way out. The
+agent gets `ANTHROPIC_BASE_URL` pointing at the gateway and a placeholder key.
+`Up` creates the network and gateway (runs call it lazily), `Down` removes
+them.
+
+Images:
+
+```sh
+docker build -f gateway/Dockerfile -t claude-agent-go/gateway:dev .
+docker build -f sandbox/Dockerfile -t claude-agent-go/agent:2.1.332 sandbox/
+```
+
+## Apple container
+
+Same spec and routes as Docker:
+
+```go
+t := transport.AppleSandbox{Sandbox: sb, Routes: routes, GatewayImage: transport.DefaultGatewayImage}
+```
+
+Apple's host-only network also puts the Mac itself on the network, so a plain
+internal network would let the agent reach any host service listening on
+`0.0.0.0`. To close that, the agent starts as root only long enough to cut its
+routing table down to one route to the gateway, then `setpriv` drops it to uid
+1000 with no capabilities. The image needs `ip` (iproute2) and `setpriv`, and
+the run fails closed without them. `Up` probes the gateway's way out. If the
+runtime has lost its network bridge (seen occasionally on `container` 1.7.1),
+it says to run `container system stop && container system start`.
+
+The runtime does not support a pids limit (`--ulimit nproc` is used instead),
+no-new-privileges, a swap setting, or fractional CPUs.
+
+## sbx
+
+```go
+t := transport.SbxSandbox{
+	Sandbox: sb, // Image: "claude-agent-go/agent-sbx:2.1.332"
+	Secrets: []transport.SbxSecret{transport.AnthropicSbxSecret("api.anthropic.com", "ANTHROPIC_API_KEY")},
+}
+```
+
+The spec becomes an sbx kit, and sbx enforces the network and secrets itself.
+`NetNone` is `--deny-network '**'`. The key is registered with
+`sbx secret set-custom` and swapped in by the sbx proxy, so the VM only ever
+sees a placeholder. A sandbox's own allow-list cannot narrow a looser global
+policy (for example `balanced` allows github.com and npm), so `Up` adds a deny
+for every global allow that is not on your list. It then checks the verdicts
+with `sbx policy check` and refuses to start if the policy would widen the
+list. Hosts outside the list get "approval required", which only a person on
+the host can grant (`sbx policy approval`).
+
+```sh
+sbx login
+sbx policy init balanced     # once per machine; deny-all also works
+docker build -f sandbox/Dockerfile.sbx -t claude-agent-go/agent-sbx:2.1.332 sandbox/
+```
+
+## Failing fast on a bad key
+
+A rejected key makes the CLI retry for minutes. `RunStream` and `client.Query`
+stop at the first 401/403 retry with `claudecli.AuthError`. For `Run`/`RunJSON`
+(which get no retry events) cap the CLI's own retries in tests and CI:
+
+```go
+r := runner.New(runner.WithTransport(t), runner.WithAPIRetries(0))
+```
+
+## Verified
+
+Integration tests run against the real runtimes and assert the effect:
+
+- An unmounted host folder is invisible.
+- A read-only mount and the root filesystem reject writes.
+- `NetNone` reaches nothing.
+- The allow-list holds, including `--noproxy '*'`, direct-IP and host-service
+  bypass attempts.
+- The key is in neither the env nor the files.
+- Cancel removes the box.
+
+Each test was also run with its protection removed, to confirm that it fails.
+End-to-end, the real `claude` answers from inside every backend:
+`go test -tags integration ./transport ./runner`.

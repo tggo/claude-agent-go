@@ -23,6 +23,9 @@ top of the CLI it adds:
   simulation, fake CLI binaries, stream invariants, golden replays.
 - **Remote execution.** Local, `docker exec`, `docker run` and `ssh` transports
   that really stop the remote agent on cancel, with a preflight check.
+- **Sandboxes.** Run each agent isolated in Docker, Apple `container` or an
+  sbx microVM: only its workspace and listed folders, only allow-listed hosts,
+  and the API key held outside the box. Agents on one machine stop fighting.
 - **Safety.** A rule-based permission policy, a bearer-token MCP server, spend
   caps, fuzz-tested parsers.
 
@@ -43,6 +46,7 @@ res, _ := r.RunJSON(ctx, runner.Input{Prompt: "Run the test suite and summarize 
 Contents: [Install](#install) · [Quick start](#quick-start) · [Core](#core) ·
 [Graphs](#graphs) · [Debugging](#debugging) · [Evals](#evals) ·
 [Testing your agents](#testing-your-agents) · [Transports](#transports) ·
+[Sandboxes](#sandboxes) ·
 [Observability](#observability) · [Examples](#examples)
 
 ## Install
@@ -694,6 +698,39 @@ In-process `tools` serve on the host's localhost. Reach them from a remote agent
 with `tools.Server.ConfigForHost` plus `tools.DockerHostGateway()` (docker) or
 `tools.SSHReverseTunnel()` (ssh). The remote `claude` needs its own credentials.
 See [`examples/transport`](./examples/transport).
+
+## Sandboxes
+
+Give each agent its own isolated box. It sees only its workspace and the
+folders you list, reaches only the hosts you allow, and never holds your key:
+a gateway (or sbx's proxy) adds it on the way out. Parallel agents on one
+machine keep their own resources and dependencies.
+
+```go
+sb := transport.Sandbox{
+	Name:      transport.NameFor("agent", repo),
+	Image:     "claude-agent-go/agent:2.1.332",
+	Workspace: transport.Workspace{HostPath: repo},
+	Mounts:    []transport.Mount{{HostPath: docs}}, // read-only
+	Network:   transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts},
+}
+r := runner.New(runner.WithTransport(transport.DockerSandbox{
+	Sandbox:      sb,
+	Routes:       []transport.GatewayRoute{transport.AnthropicRoute(key)},
+	GatewayImage: transport.DefaultGatewayImage,
+}))
+```
+
+| Backend | Boundary | Allow-list and secrets |
+|---|---|---|
+| `DockerSandbox` | container (Docker Engine API) | internal network + `cmd/cag-gateway` |
+| `AppleSandbox` | a VM per container (Apple `container`) | the same gateway, agent pinned to one route |
+| `SbxSandbox` | a microVM per sandbox (sbx) | sbx's own policy and proxy |
+
+Hardened by default: non-root user, read-only root, no capabilities, no
+network, CPU/memory/pids caps. Every claim is an integration test against
+the real runtime. See [docs/sandboxes.md](docs/sandboxes.md) for the
+differences and when to pick which.
 
 ## Observability
 

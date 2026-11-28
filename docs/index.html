@@ -264,6 +264,7 @@
     <a href="#debugger" class="hide-m">Debugger</a>
     <a href="#evals" class="hide-m">Evals</a>
     <a href="#safety" class="hide-m">Safety</a>
+    <a href="#sandboxes" class="hide-m">Sandboxes</a>
     <a href="#adk" class="hide-m">vs ADK</a>
     <a href="https://github.com/tggo/claude-agent-go">GitHub</a>
   </div>
@@ -501,8 +502,36 @@ c, _ := client.<span class="fn">New</span>(ctx, client.Config{CanUseTool: p.<spa
   </div>
 </section>
 
+<section id="sandboxes">
+  <div class="sec-head"><span class="sec-num">08</span><div><h2>Sandboxes: agents that stop fighting</h2>
+    <p class="sec-sub">Each agent gets its own box: only its workspace and the folders you list, only the hosts you allow, and never your API key. Three backends, one spec.</p></div>
+  </div>
+  <div class="split">
+<div class="code"><span class="cap">sandbox.go</span><button class="copy" type="button" aria-label="Copy snippet">copy</button><pre><code>sb := transport.Sandbox{
+    Name:      transport.<span class="fn">NameFor</span>(<span class="st">"agent"</span>, repo),
+    Image:     <span class="st">"claude-agent-go/agent:2.1.332"</span>,
+    Workspace: transport.Workspace{HostPath: repo},
+    Mounts:    []transport.Mount{{HostPath: docs}}, <span class="cm">// read-only</span>
+    Network:   transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts},
+}
+r := runner.<span class="fn">New</span>(runner.<span class="fn">WithTransport</span>(transport.DockerSandbox{
+    Sandbox: sb,
+    Routes:  []transport.GatewayRoute{transport.<span class="fn">AnthropicRoute</span>(key)}, <span class="cm">// key stays outside</span>
+}))
+<span class="cm">// also: transport.AppleSandbox{...}, transport.SbxSandbox{...}</span></code></pre></div>
+    <ul class="mini">
+      <li><b>Docker.</b> The Engine API directly, no docker CLI. A fresh hardened container per run, on an internal network whose only exit is the gateway.</li>
+      <li><b>Apple container.</b> A VM per run on macOS 26+. The agent is pinned to a single route to the gateway, so it cannot reach the Mac's own services.</li>
+      <li><b>sbx microVMs.</b> One VM per repo, reused. sbx's own policy and proxy enforce the allow-list and inject the key, and a looser global policy cannot widen the list.</li>
+      <li><b>Hardened by default.</b> Non-root, read-only root, no capabilities, no network, CPU/memory/pids caps. Clone mode gives the agent a private git copy.</li>
+      <li><b>Keys never enter.</b> The gateway (or the sbx proxy) adds the real key on the way out; the agent sees a placeholder. A rejected key fails fast with <code>AuthError</code>.</li>
+      <li><b>Proven on the real runtimes.</b> Each isolation claim is an integration test, and each test was also run with its protection removed to confirm that it fails. <a href="https://github.com/tggo/claude-agent-go/blob/main/docs/sandboxes.md">Which backend when &rarr;</a></li>
+    </ul>
+  </div>
+</section>
+
 <section id="testing">
-  <div class="sec-head"><span class="sec-num">08</span><div><h2>A testing kit for your agents</h2>
+  <div class="sec-head"><span class="sec-num">09</span><div><h2>A testing kit for your agents</h2>
     <p class="sec-sub">Your unit tests need no credentials and cost nothing.</p></div>
   </div>
   <div class="split">
@@ -523,7 +552,7 @@ r := runner.<span class="fn">New</span>(runner.<span class="fn">WithBinary</span
 </section>
 
 <section id="adk">
-  <div class="sec-head"><span class="sec-num">09</span><div><h2>Compared with Google ADK</h2>
+  <div class="sec-head"><span class="sec-num">10</span><div><h2>Compared with Google ADK</h2>
     <p class="sec-sub">ADK is a framework that builds the agent loop for you. This is a client for an agent loop that already exists. We mirrored the parts of ADK worth having.</p></div>
   </div>
   <div class="tbl-wrap">
@@ -546,7 +575,7 @@ r := runner.<span class="fn">New</span>(runner.<span class="fn">WithBinary</span
 </section>
 
 <section id="capabilities">
-  <div class="sec-head"><span class="sec-num">10</span><div><h2>Everything the CLI can do, typed</h2>
+  <div class="sec-head"><span class="sec-num">11</span><div><h2>Everything the CLI can do, typed</h2>
     <p class="sec-sub">The agent loop stays in the binary. The SDK gives you a clean Go surface over it — and over the control protocol most wrappers never reach.</p></div>
   </div>
   <div class="grid">
@@ -602,7 +631,7 @@ t := c.<span class="fn">Query</span>(ctx, <span class="st">"Which number?"</span
 </section>
 
 <section id="verified">
-  <div class="sec-head"><span class="sec-num">11</span><div><h2>Claims you can re-run</h2>
+  <div class="sec-head"><span class="sec-num">12</span><div><h2>Claims you can re-run</h2>
     <p class="sec-sub">Every capability has an integration test that asserts the effect against the real binary — a denied tool that doesn't write, a skill whose marker appears only when loaded, a subagent whose prompt reaches the answer.</p></div>
   </div>
   <div class="verify">
