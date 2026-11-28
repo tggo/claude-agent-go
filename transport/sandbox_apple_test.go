@@ -736,3 +736,28 @@ func TestAppleUpProbesGateway(t *testing.T) {
 		t.Errorf("default probe: %v", err)
 	}
 }
+
+func TestAppleRunArgvMCPGatewayByIP(t *testing.T) {
+	a, _ := fakeContainer(t)
+	routes, cfg, err := MCPRoutes(MCPServer{Name: "kb", URL: "https://kb.example/mcp", Value: "Bearer secret-tok"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
+	a.Routes = routes
+	in := []string{"-p", "x", "--mcp-config", cfg}
+	argv, _, err := a.runArgv(normalized(t, a), in, CommandOpts{}, "r3", "192.168.128.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, "\n")
+	if !strings.Contains(joined, "http://192.168.128.7:3128/r/mcp-kb/") || strings.Contains(joined, "http://gateway:3128") {
+		t.Fatalf("MCP URL not pointed at the gateway IP:\n%s", joined)
+	}
+	if strings.Contains(joined, "secret-tok") {
+		t.Fatal("MCP token in agent argv")
+	}
+	if in[3] != cfg {
+		t.Fatal("caller's args were modified")
+	}
+}

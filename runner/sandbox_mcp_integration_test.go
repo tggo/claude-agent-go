@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -177,7 +178,7 @@ func TestIntegrationSandboxRealMCP(t *testing.T) {
 				}
 				var init struct {
 					MCP   []struct{ Name, Status string } `json:"mcp_servers"`
-					Tools []string                       `json:"tools"`
+					Tools []string                        `json:"tools"`
 				}
 				_ = json.Unmarshal(ev.Raw, &init)
 				for _, s := range init.MCP {
@@ -205,5 +206,121 @@ func TestIntegrationSandboxRealMCP(t *testing.T) {
 	t.Logf("wrong token: status=%s tools=%d", status, len(tools))
 	if status == "connected" || len(tools) != 0 {
 		t.Fatalf("connected with a wrong token: %s %v", status, tools)
+	}
+}
+
+// mcpInit runs a one-turn claude through tr with the MCP config and returns
+// the named server's status and its tools from the init event.
+func mcpInit(t *testing.T, tr transport.Transport, ws, cfg, server string) (status string, tools []string) {
+	t.Helper()
+	_, err := New(WithTransport(tr), WithModel("haiku"), WithMaxTurns(1), WithTimeout(4*time.Minute), WithToolLockdown(server)).RunStream(
+		context.Background(), Input{WorkDir: ws, Prompt: "Reply OK.", MCPConfigPath: cfg},
+		func(ev claudecli.StreamEvent, _ int) {
+			if ev.Type != "system" || ev.Subtype != "init" {
+				return
+			}
+			var init struct {
+				MCP   []struct{ Name, Status string } `json:"mcp_servers"`
+				Tools []string                        `json:"tools"`
+			}
+			_ = json.Unmarshal(ev.Raw, &init)
+			for _, s := range init.MCP {
+				if s.Name == server {
+					status = s.Status
+				}
+			}
+			for _, tl := range init.Tools {
+				if strings.HasPrefix(tl, "mcp__"+server+"__") {
+					tools = append(tools, tl)
+				}
+			}
+		})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	return status, tools
+}
+
+// TestIntegrationAppleSandboxRealMCP: the real MCP server through the gateway
+// of an AppleSandbox.
+func TestIntegrationAppleSandboxRealMCP(t *testing.T) {
+	key, mcpURL, mcpAuth := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY"), os.Getenv("CAG_TEST_MCP_URL"), os.Getenv("CAG_TEST_MCP_AUTH")
+	if key == "" || mcpURL == "" || mcpAuth == "" {
+		t.Skip("CAG_TEST_ANTHROPIC_API_KEY, CAG_TEST_MCP_URL and CAG_TEST_MCP_AUTH needed")
+	}
+	if err := exec.Command("container", "system", "status").Run(); err != nil {
+		t.Skipf("container system not running: %v", err)
+	}
+	anth := transport.AnthropicRoute(key)
+	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
+		anth.Upstream = u
+	}
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, c := range []struct {
+		auth string
+		ok   bool
+	}{{mcpAuth, true}, {"Bearer wrong-token", false}} {
+		routes, cfg, err := transport.MCPRoutes(transport.MCPServer{Name: "real", URL: mcpURL, Value: c.auth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb := transport.AppleSandbox{
+			Sandbox: transport.Sandbox{Name: "cagtest-applemcp", Image: "claude-agent-go/agent:2.1.332", Workspace: transport.Workspace{HostPath: ws},
+				Network: transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts}},
+			Routes: append([]transport.GatewayRoute{anth}, routes...), GatewayImage: transport.DefaultGatewayImage,
+		}
+		status, tools := mcpInit(t, sb, ws, cfg, "real")
+		_ = sb.Down(context.Background())
+		t.Logf("good token=%v: status=%s tools=%d", c.ok, status, len(tools))
+		if c.ok != (status == "connected" && len(tools) > 0) {
+			t.Errorf("good token=%v but status=%s tools=%d", c.ok, status, len(tools))
+		}
+	}
+}
+
+// TestIntegrationSbxSandboxRealMCP: the real MCP server from an sbx microVM,
+// the credential swapped in by the sbx proxy (no gateway).
+func TestIntegrationSbxSandboxRealMCP(t *testing.T) {
+	key, mcpURL := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY"), os.Getenv("CAG_TEST_MCP_URL")
+	if key == "" || mcpURL == "" || os.Getenv("CAG_TEST_MCP_AUTH") == "" {
+		t.Skip("CAG_TEST_ANTHROPIC_API_KEY, CAG_TEST_MCP_URL and CAG_TEST_MCP_AUTH needed")
+	}
+	if _, err := exec.LookPath("sbx"); err != nil {
+		t.Skip("sbx not installed")
+	}
+	base := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL")
+	host := "api.anthropic.com"
+	if base != "" {
+		host = strings.TrimPrefix(strings.TrimPrefix(base, "https://"), "http://")
+		host, _, _ = strings.Cut(host, "/")
+	}
+	t.Setenv("CAG_TEST_MCP_WRONG", "Bearer wrong-token")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	for _, c := range []struct {
+		valueEnv string
+		ok       bool
+	}{{"CAG_TEST_MCP_AUTH", true}, {"CAG_TEST_MCP_WRONG", false}} {
+		secs, allow, cfg, err := transport.SbxMCP(transport.SbxMCPServer{Name: "real", URL: mcpURL, ValueEnv: c.valueEnv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb := transport.SbxSandbox{
+			Sandbox: transport.Sandbox{Name: "cagtest-sbxmcp", Image: "claude-agent-go/agent-sbx:2.1.332", MemoryMB: 2048,
+				Workspace: transport.Workspace{HostPath: ws},
+				Network:   transport.Network{Mode: transport.NetAllow, Allow: append([]string{host + ":443"}, allow...)}},
+			Secrets:  append([]transport.SbxSecret{transport.AnthropicSbxSecret(host, "CAG_TEST_ANTHROPIC_API_KEY")}, secs...),
+			Pull:     "never",
+			StateDir: t.TempDir(),
+		}
+		if base != "" {
+			sb.Sandbox.Env = []string{"ANTHROPIC_BASE_URL=" + base}
+		}
+		_ = sb.Down(context.Background())
+		status, tools := mcpInit(t, sb, ws, cfg, "real")
+		_ = sb.Down(context.Background())
+		t.Logf("good token=%v: status=%s tools=%d", c.ok, status, len(tools))
+		if c.ok != (status == "connected" && len(tools) > 0) {
+			t.Errorf("good token=%v but status=%s tools=%d", c.ok, status, len(tools))
+		}
 	}
 }

@@ -215,13 +215,31 @@ r := runner.New(runner.WithTransport(sb), runner.WithToolLockdown("iamhero"))
 res, err := r.RunJSON(ctx, runner.Input{WorkDir: repo, Prompt: p, MCPConfigPath: mcpConfig}) // a JSON string works too
 ```
 
-The agent's config points each server at `http://gateway:3128/r/mcp-<name>/`
-and holds no token. The gateway adds the header on the way out and streams
+`AppleSandbox` takes the same routes. Its agent has no DNS, so the backend
+points `http://gateway:3128` in the arguments at the gateway's IP. For
+`SbxSandbox` there is no gateway, so the sbx proxy swaps the credential in:
+
+```go
+secrets, allow, mcpConfig, err := transport.SbxMCP(transport.SbxMCPServer{
+	Name: "iamhero", URL: "https://iamhero.dev/mcp", ValueEnv: "IAMHERO_AUTH", // host var holding "Bearer <token>"
+})
+sb := transport.SbxSandbox{Sandbox: spec, Secrets: append(secrets, anthropicSecret)}
+sb.Sandbox.Network.Allow = append(sb.Sandbox.Network.Allow, allow...)
+```
+
+Here the agent's header is `${CAG_MCP_IAMHERO}`. The CLI expands it from the
+VM environment, where it holds only a placeholder, and the sbx proxy replaces
+the placeholder on requests to that host.
+
+With the gateway, the agent's config points each server at
+`http://gateway:3128/r/mcp-<name>/` and holds no token. The gateway adds the header on the way out and streams
 replies (SSE) unbuffered. Keys are passed only explicitly: nothing is read
 from `~/.claude.json` or `.credentials.json`. Stdio servers (local binaries)
 and OAuth servers are not supported.
 
-Verified by an integration test with a real HTTP MCP server:
+A real remote HTTP MCP server (67 tools) connects through each of Docker,
+Apple container and sbx. With a wrong token it reports `failed` on all
+three. A further integration test with a local HTTP MCP server verifies:
 
 - With the route, the tool answers through the gateway.
 - Without the route, the agent has no MCP server at all.

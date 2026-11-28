@@ -54,3 +54,33 @@ func TestStrictMCP(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestSbxMCP(t *testing.T) {
+	secs, allow, js, err := SbxMCP(SbxMCPServer{Name: "fridge-menu", URL: "https://admin.fridge.menu/mcp", ValueEnv: "TOK"},
+		SbxMCPServer{Name: "kb", URL: "http://kb.local:8080/", Header: "X-Key", ValueEnv: "KB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secs) != 2 || secs[0].Env != "CAG_MCP_FRIDGE_MENU" || secs[0].Hosts[0] != "admin.fridge.menu" || secs[0].ValueEnv != "TOK" ||
+		secs[0].Placeholder != "cag-mcp-placeholder-fridge-menu" {
+		t.Fatalf("secrets %+v", secs)
+	}
+	if strings.Join(allow, ",") != "admin.fridge.menu:443,kb.local:8080" {
+		t.Fatalf("allow %v", allow)
+	}
+	if !strings.Contains(js, `"Authorization":"${CAG_MCP_FRIDGE_MENU}"`) || !strings.Contains(js, `"X-Key":"${CAG_MCP_KB}"`) ||
+		!strings.Contains(js, `"url":"https://admin.fridge.menu/mcp"`) {
+		t.Fatalf("config %s", js)
+	}
+	for _, bad := range [][]SbxMCPServer{
+		{{Name: "a b", URL: "https://x", ValueEnv: "V"}},
+		{{Name: "a", URL: "ftp://x", ValueEnv: "V"}},
+		{{Name: "a", URL: "https://x"}},
+		{{Name: "a", URL: "https://x", ValueEnv: "V"}, {Name: "a", URL: "https://x", ValueEnv: "V"}},
+		{},
+	} {
+		if _, _, _, err := SbxMCP(bad...); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

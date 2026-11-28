@@ -502,7 +502,17 @@ func (a AppleSandbox) runArgv(s Sandbox, args []string, opt CommandOpts, runID, 
 	if opt.WorkDir != "" && s.Workspace.Mode == WorkspaceBind {
 		workDir = opt.WorkDir
 	}
-	cmd := append([]string{s.Binary}, strictMCP(s.Binary, args)...)
+	args = append([]string(nil), strictMCP(s.Binary, args)...) // a copy: rewritten below
+	if lock {
+		// The agent has no DNS here, so "gateway" (as in GatewayURL, e.g. an
+		// --mcp-config from MCPRoutes) does not resolve: point it at the IP.
+		named := "http://" + net.JoinHostPort(GatewayHost, GatewayPort)
+		byIP := "http://" + net.JoinHostPort(gatewayIP, GatewayPort)
+		for i, a := range args {
+			args[i] = strings.ReplaceAll(a, named, byIP)
+		}
+	}
+	cmd := append([]string{s.Binary}, args...)
 	var entry []string
 	if s.Workspace.Mode == WorkspaceClone {
 		cmd = append([]string{"sh", "-c", cloneScript, CloneSource, workDir}, cmd...)
