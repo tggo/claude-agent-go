@@ -256,7 +256,7 @@ func (d DockerSandbox) agentSpec(s Sandbox, args []string, opt CommandOpts, runI
 	if opt.WorkDir != "" && s.Workspace.Mode == WorkspaceBind {
 		workDir = opt.WorkDir
 	}
-	cmd := append([]string{s.Binary}, args...)
+	cmd := append([]string{s.Binary}, strictMCP(s.Binary, args)...)
 	entry := []string(nil)
 	if s.Workspace.Mode == WorkspaceClone {
 		// Private clone of the read-only host checkout; work leaves by push.

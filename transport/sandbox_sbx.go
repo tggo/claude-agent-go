@@ -492,7 +492,7 @@ func (b SbxSandbox) Command(ctx context.Context, args []string, opt CommandOpts)
 		a = append(a, "-e", n)
 	}
 	a = append(a, s.Name)
-	a = append(a, wrapArgv(opt.RunID, s.Binary, args)...)
+	a = append(a, wrapArgv(opt.RunID, s.Binary, strictMCP(s.Binary, args))...)
 	//nolint:gosec // binary is trusted config; args are validated.
 	cmd := exec.Command(b.sbxBin(), a...)
 	if len(extra) > 0 {

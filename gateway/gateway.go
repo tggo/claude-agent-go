@@ -112,6 +112,9 @@ func newRouteProxy(r Route, up *url.URL) *httputil.ReverseProxy {
 	header := http.CanonicalHeaderKey(r.Header)
 	prefix := RoutePrefix + r.Name
 	return &httputil.ReverseProxy{
+		// Flush every write: model streams and MCP (streamable HTTP / SSE)
+		// replies must reach the agent as they come, not when a buffer fills.
+		FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			rest := strings.TrimPrefix(pr.In.URL.Path, prefix)
 			pr.SetURL(up) // scheme/host of upstream, path joined below

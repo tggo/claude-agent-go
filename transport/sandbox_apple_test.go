@@ -196,8 +196,8 @@ func TestAppleRunArgvNone(t *testing.T) {
 	}
 	// Image then the command, last.
 	n := len(argv)
-	if argv[n-3] != "claude" || argv[n-2] != "--print" || argv[n-1] != "hi" || argv[n-4] != s.Image {
-		t.Errorf("tail of argv: %v", argv[n-4:])
+	if argv[n-4] != "claude" || argv[n-3] != "--print" || argv[n-2] != "hi" || argv[n-1] != "--strict-mcp-config" || argv[n-5] != s.Image {
+		t.Errorf("tail of argv: %v", argv[n-5:])
 	}
 	// Secret and per-run values: by name in argv, by value in the environment.
 	if strings.Contains(joined, "s3cret-value") || strings.Contains(joined, "tok-123") {
@@ -256,7 +256,7 @@ func TestAppleRunArgvAllow(t *testing.T) {
 	}
 	// After the image: -c <script> sh claude -p x; the script cuts routes to the gateway and drops to 1000:1001.
 	i := indexOf(argv, "img:1")
-	if i < 0 || argv[i+1] != "-c" || argv[i+3] != "sh" || argv[i+4] != argv[indexOf(argv, "-w")+1] || strings.Join(argv[i+5:], " ") != "claude -p x" {
+	if i < 0 || argv[i+1] != "-c" || argv[i+3] != "sh" || argv[i+4] != argv[indexOf(argv, "-w")+1] || strings.Join(argv[i+5:], " ") != "claude -p x --strict-mcp-config" {
 		t.Fatalf("entry after image: %v", argv[i:])
 	}
 	script := argv[i+2]
@@ -302,7 +302,7 @@ func TestAppleRunArgvClone(t *testing.T) {
 			t.Errorf("allow=%v: clone runs from %q", allow, got)
 		}
 		tail := strings.Join(argv[indexOf(argv, "img:1")+1:], "\x00")
-		if !strings.Contains(tail, "git clone") || !strings.HasSuffix(tail, strings.Join([]string{CloneSource, "/home/agent/work", "claude", "-p", "x"}, "\x00")) {
+		if !strings.Contains(tail, "git clone") || !strings.HasSuffix(tail, strings.Join([]string{CloneSource, "/home/agent/work", "claude", "-p", "x", "--strict-mcp-config"}, "\x00")) {
 			t.Errorf("allow=%v: clone command: %q", allow, tail)
 		}
 	}
@@ -490,7 +490,7 @@ func TestAppleCommand(t *testing.T) {
 	if cmd.Err != nil {
 		t.Fatal(cmd.Err)
 	}
-	if cmd.Args[0] != a.Container || cmd.Args[1] != "run" || cmd.Args[len(cmd.Args)-1] != "--print" {
+	if cmd.Args[0] != a.Container || cmd.Args[1] != "run" || cmd.Args[len(cmd.Args)-2] != "--print" || cmd.Args[len(cmd.Args)-1] != "--strict-mcp-config" {
 		t.Errorf("args = %v", cmd.Args)
 	}
 	env := strings.Join(cmd.Env, "\n")

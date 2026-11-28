@@ -280,7 +280,7 @@ func TestDockerSandboxRunNoNetwork(t *testing.T) {
 	if len(f.containers) != 0 {
 		t.Errorf("container not removed after Wait")
 	}
-	if strings.Join(s.Cmd, " ") != "claude -p" {
+	if strings.Join(s.Cmd, " ") != "claude -p --strict-mcp-config" {
 		t.Errorf("cmd %q", s.Cmd)
 	}
 }

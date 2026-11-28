@@ -164,7 +164,7 @@ with the workspace.
 | Auto memory of this project | `~/.claude/projects/<slug>/memory/` | yes, read-only. The slug is the workspace path with non-alphanumerics turned into `-`, and the sandbox binds the workspace at its host path, so the slug matches inside |
 | Skills, subagents, slash commands | `~/.claude/skills`, `agents`, `commands` | yes, read-only (all skills or the ones you name) |
 | Settings | `~/.claude/settings.json` | no: hooks run host scripts, and env and permissions are the sandbox's job |
-| MCP servers | `~/.claude.json`, `.mcp.json` | no: they reach host services; expose them through gateway routes instead |
+| MCP servers | `~/.claude.json`, `.mcp.json` | not copied. Give HTTP servers explicitly with `MCPRoutes`, see below |
 | Plugins | `~/.claude/plugins` | no: the manifest holds host paths |
 | Credentials, history | `.credentials.json`, `.claude.json`, `history.jsonl` | never |
 
@@ -197,6 +197,39 @@ mounts it answered `7`, `NO` (citing the user CLAUDE.md) and `go-review`.
 set -a; . ./.env; set +a     # CAG_TEST_ANTHROPIC_API_KEY [+ CAG_TEST_ANTHROPIC_BASE_URL]
 go run ./examples/knowledge-transfer -trials 3
 ```
+
+## MCP servers
+
+MCP in a sandbox is **deny-by-default**. Every sandbox backend runs claude
+with `--strict-mcp-config`, so a `.mcp.json` in the workspace is not loaded
+and your local servers do not come along. Only **HTTP** servers you list
+explicitly are available. Their credentials stay in the gateway, the same
+way as the Anthropic key:
+
+```go
+routes, mcpConfig, err := transport.MCPRoutes(transport.MCPServer{
+	Name: "iamhero", URL: "https://iamhero.dev/mcp", Value: "Bearer " + os.Getenv("IAMHERO_TOKEN"),
+})
+sb := transport.DockerSandbox{Sandbox: spec, Routes: append(routes, transport.AnthropicRoute(key)), GatewayImage: transport.DefaultGatewayImage}
+r := runner.New(runner.WithTransport(sb), runner.WithToolLockdown("iamhero"))
+res, err := r.RunJSON(ctx, runner.Input{WorkDir: repo, Prompt: p, MCPConfigPath: mcpConfig}) // a JSON string works too
+```
+
+The agent's config points each server at `http://gateway:3128/r/mcp-<name>/`
+and holds no token. The gateway adds the header on the way out and streams
+replies (SSE) unbuffered. Keys are passed only explicitly: nothing is read
+from `~/.claude.json` or `.credentials.json`. Stdio servers (local binaries)
+and OAuth servers are not supported.
+
+Verified by an integration test with a real HTTP MCP server:
+
+- With the route, the tool answers through the gateway.
+- Without the route, the agent has no MCP server at all.
+- A workspace `.mcp.json` is ignored.
+- The token is in neither the sandbox's env nor its files.
+
+With `--strict-mcp-config` removed the same test fails, because the
+workspace `.mcp.json` gets loaded.
 
 ## Failing fast on a bad key
 

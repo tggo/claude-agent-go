@@ -155,3 +155,13 @@ func TestWriteConfigUnwritablePath(t *testing.T) {
 		t.Fatal("expected error writing under a file path, got nil")
 	}
 }
+
+func TestConfigJSON(t *testing.T) {
+	js, err := ConfigJSON(map[string]ServerConfig{"a": HTTPServer("http://x/", "")})
+	if err != nil || js != `{"mcpServers":{"a":{"type":"http","url":"http://x/"}}}` {
+		t.Fatalf("%s %v", js, err)
+	}
+	if _, err := ConfigJSON(nil); err == nil {
+		t.Fatal("empty accepted")
+	}
+}

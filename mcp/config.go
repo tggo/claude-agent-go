@@ -47,6 +47,17 @@ func StdioServer(command string, args ...string) ServerConfig {
 	return ServerConfig{Type: "stdio", Command: command, Args: args}
 }
 
+// ConfigJSON returns the config as a JSON string, which --mcp-config takes
+// in place of a file path (runner.Input.MCPConfigPath accepts either). Useful
+// where a host file path does not exist on the far side, e.g. in a sandbox.
+func ConfigJSON(servers map[string]ServerConfig) (string, error) {
+	if len(servers) == 0 {
+		return "", fmt.Errorf("no MCP servers provided")
+	}
+	b, _ := json.Marshal(configFile{MCPServers: servers}) // strings and bools only: cannot fail
+	return string(b), nil
+}
+
 // WriteConfig marshals the given servers and writes them to path (0600).
 // Returns an error if servers is empty so callers don't silently produce a
 // config with no servers. path should usually live in a per-session dir

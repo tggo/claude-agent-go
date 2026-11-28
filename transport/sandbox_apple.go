@@ -502,7 +502,7 @@ func (a AppleSandbox) runArgv(s Sandbox, args []string, opt CommandOpts, runID, 
 	if opt.WorkDir != "" && s.Workspace.Mode == WorkspaceBind {
 		workDir = opt.WorkDir
 	}
-	cmd := append([]string{s.Binary}, args...)
+	cmd := append([]string{s.Binary}, strictMCP(s.Binary, args)...)
 	var entry []string
 	if s.Workspace.Mode == WorkspaceClone {
 		cmd = append([]string{"sh", "-c", cloneScript, CloneSource, workDir}, cmd...)
