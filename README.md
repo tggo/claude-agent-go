@@ -68,6 +68,7 @@ cag trace runs/ --open                   # HTML view of recorded runs
 cag web --replay runs/journal.jsonl      # graph debugger on a recorded run
 cag runs ./checkpoints                   # durable graph runs: running/crashed/paused/done
 cag pause ./checkpoints <runID>          # stop a run before its next node (Recover continues it)
+cag sessions .                           # Claude Code sessions of this repo: title, branches, busy/idle, gates
 ```
 
 Both need the [`claude`](https://docs.claude.com/en/docs/claude-code) CLI on
@@ -614,6 +615,34 @@ replay := runner.New(runner.WithTransport(recording.ReplayTransport{Path: "runs/
 summary table, and a timeline of text, thinking, tool calls with inputs, results
 and durations. One recording file is a replay fixture, an eval golden and a
 `cag trace` input.
+
+### Local Claude Code sessions
+
+`sessions` reads the transcripts Claude Code keeps in `~/.claude/projects/<slug>/*.jsonl`
+(read-only) and tells you what each session is doing: title, branches (the
+`gitBranch` field plus branches a Bash command creates or pushes), the first
+prompt, the agent's last words, activity bursts, and "gates" (git commit, git
+push and test commands, each with duration and ok). Subagent transcripts
+(`<session>/subagents/*.jsonl`) are folded into their parent. A `Reader` caches
+parsed files by mtime and size, so polling re-reads only what grew.
+
+```go
+rd := &sessions.Reader{} // Root "" = ~/.claude/projects
+list, err := rd.List(time.Now().Add(-24*time.Hour), "/code/myrepo") // since, repo (cwd under it)
+if err != nil {
+	log.Fatal(err)
+}
+running, _ := sessions.RunningCommands(ctx) // commands Claude Code started that run now, by cwd
+busy := sessions.Busy(list, running, time.Now(), 2*time.Minute)
+for _, s := range list {
+	fmt.Println(s.Title, s.Branches, s.Last, busy[s.ID], len(s.Gates))
+}
+```
+
+`RunningCommands` finds the shells Claude Code started for Bash calls (macOS:
+`lsof` + `ps`; Linux: `/proc` + `ps`) and returns the agent's command per
+working directory; `sessions.CommandsIn(worktree, running)` narrows it to one
+worktree. `cag sessions [dir]` prints the table.
 
 ## Evals
 

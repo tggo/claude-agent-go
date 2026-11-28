@@ -31,6 +31,7 @@ usage:
   cag web --replay <journal | dir>  serve a graph run journal in the web UI (watch/replay)
   cag runs <store dir> [runID]   list durable graph runs (running/crashed/paused/done) or print one run's log
   cag pause <store dir> <runID> ask a durable graph run to stop before its next node
+  cag sessions [dir]             list the Claude Code sessions of a repo (title, branches, last activity, busy/idle, gates)
   cag version                    print version
 
 run 'cag run -h' or 'cag fleet -h' for flags.`
@@ -74,6 +75,8 @@ func main() {
 		pauseCmd(os.Args[2:])
 	case "runs":
 		runsCmd(os.Args[2:])
+	case "sessions":
+		sessionsCmd(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Printf("cag %s\n", resolveVersion())
 	case "help", "-h", "--help":
