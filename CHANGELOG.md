@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-28
+
+### Breaking
+- `runner`: a rejected key is an error of its own. `RunJSON` returns `*claudecli.AuthError` (not `*ProcessError`) when the CLI's result carries `api_error_status` 401/403. `RunStream` stops at the CLI's first `api_retry` with status 401 and returns `AuthError`; a final 401/403 result comes back with its `Result` (cost included) and an `AuthError`. `DefaultRetryable` does not retry it. Code that matched `ProcessError` for a bad key must match `claudecli.IsAuthError`.
+- `client`: `Query` ends the turn with `*claudecli.AuthError` at the CLI's first 401 retry instead of waiting out its backoff.
+
+### Added
+- **Sandboxes.** `transport.Sandbox` is a backend-neutral spec: a workspace (bind, or clone to a private copy), read-only or writable mounts at the host path, network `none`/`allow`/`open`, CPU/memory/pids caps, secret names. `Normalize` hardens the defaults: non-root, read-only root, tmpfs `/tmp` and `$HOME`, no capabilities, no network. There are three backends:
+  - `DockerSandbox` talks to the Docker Engine API over the unix socket, with no docker CLI and no new dependency. It runs a fresh hardened container per run.
+  - `AppleSandbox` uses Apple `container` (macOS 26+): one VM per run, with the agent pinned to a single route to the gateway.
+  - `SbxSandbox` uses sbx microVMs, one per sandbox name. sbx's own policy and proxy enforce the allow-list and the secrets, and a looser global policy cannot widen the list.
+- `gateway` and `cmd/cag-gateway` (image: `gateway/Dockerfile`): the only way out of a sandbox network. HTTP CONNECT goes only to a host:port allow-list (anchored, dot-boundary wildcards, fuzzed). `/r/<name>/` routes add a secret header on the way out, so API keys never enter the sandbox. `AnthropicRoute(key)` covers the model API.
+- `transport.Process`/`Starter`/`Start`: runner and client launch every transport through one seam. A backend can return its own process (the Docker attach stream), and custom `Transport`s work unchanged.
+- `runserver` and `cmd/cag-runserver` (image: `runserver/Dockerfile`): claude runs over HTTP behind a shared secret and a cap on concurrent runs. Stdin, stdout, the exit code and cancel all cross the wire. `transport.Remote{URL, Secret}` is the matching client, so `runner` and `client` work unchanged. With a sandbox as its transport, every run gets its own box, and that box cannot reach the server's port.
+- `transport.KnowledgeMounts(~/.claude, sandbox)` carries your user `CLAUDE.md`, the project's auto memory, skills, agents and commands into a sandbox, read-only, never credentials, settings or plugins. `transport.ProjectSlug` is the CLI's project directory name. `examples/knowledge-transfer` measures it: bare sandbox 0/12, mounted 12/12, the same as local.
+- MCP in sandboxes is deny-by-default: every backend runs claude with `--strict-mcp-config`, so a workspace `.mcp.json` is not loaded. `transport.MCPRoutes` passes explicit HTTP servers through the gateway, with tokens kept there. `transport.SbxMCP` does the same through sbx's secret placeholders. `mcp.ConfigJSON` gives the config as a string for `--mcp-config`.
+- `runner.WithToolLockdown(servers...)`: only the named MCP servers' tools (`--tools "" --strict-mcp-config --allowedTools mcp__<srv>__*`).
+- `runner.WithAPIRetries(n)` caps the CLI's own API retries (`CLAUDE_CODE_MAX_RETRIES`). `0` makes a bad key fail at once in tests and CI.
+- `claudecli.AuthFailure`, `ResultAuthFailure`, `AuthStatus`, `AuthError`, `IsAuthError`.
+- `sandbox/Dockerfile` and `sandbox/Dockerfile.sbx`: reference agent images (pinned CLI, uid 1000).
+- Docs: `docs/sandboxes.md` (which backend when, the knowledge and MCP recipes, measured results) and a Sandboxes section on the site.
+
+### Fixed
+- `tools`: an in-process tool server is reachable from a container or an ssh tunnel. The MCP SDK's localhost-only Host check rejected `host.docker.internal`; the 256-bit bearer token it duplicated is still required. The old reachability test passed on any HTTP reply, a 403 included; a new test has a real claude in a container call the tool.
+
 ## [0.7.0] - 2026-11-21
 
 ### Breaking
@@ -284,7 +309,8 @@ First public release. A Go SDK for building agents on top of the Claude Code CLI
   `tools`). >90% unit coverage on every substantive package; 18 integration tests
   assert behavior against the real binary.
 
-[Unreleased]: https://github.com/tggo/claude-agent-go/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/tggo/claude-agent-go/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/tggo/claude-agent-go/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tggo/claude-agent-go/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/tggo/claude-agent-go/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/tggo/claude-agent-go/compare/v0.4.0...v0.5.0
