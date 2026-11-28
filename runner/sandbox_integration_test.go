@@ -20,6 +20,8 @@ import (
 //
 // Needs Docker, the images from sandbox/Dockerfile and gateway/Dockerfile, and
 // CAG_TEST_ANTHROPIC_API_KEY (a real API key; costs a fraction of a cent).
+// CAG_TEST_ANTHROPIC_BASE_URL points the gateway route at an
+// Anthropic-compatible proxy (e.g. cerber) instead of api.anthropic.com.
 func TestIntegrationDockerSandboxClaude(t *testing.T) {
 	key := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY")
 	if key == "" {
@@ -36,6 +38,10 @@ func TestIntegrationDockerSandboxClaude(t *testing.T) {
 			t.Skipf("image %s not built", img)
 		}
 	}
+	route := transport.AnthropicRoute(key)
+	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
+		route.Upstream = u
+	}
 	ws, _ := filepath.EvalSymlinks(t.TempDir())
 	sb := transport.DockerSandbox{
 		Sandbox: transport.Sandbox{
@@ -44,7 +50,7 @@ func TestIntegrationDockerSandboxClaude(t *testing.T) {
 			Network:   transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts},
 		},
 		Engine:       e,
-		Routes:       []transport.GatewayRoute{transport.AnthropicRoute(key)},
+		Routes:       []transport.GatewayRoute{route},
 		GatewayImage: transport.DefaultGatewayImage,
 	}
 	t.Cleanup(func() { _ = sb.Down(context.Background()) })
