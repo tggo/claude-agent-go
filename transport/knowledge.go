@@ -96,3 +96,33 @@ func KnowledgeMounts(claudeDir string, s Sandbox, skills ...string) ([]Mount, er
 	}
 	return ms, nil
 }
+
+// SessionMount keeps the CLI's sessions of sandbox s across runs, so a later
+// run with Input.Resume finds the conversation of an earlier one. Every run in
+// a DockerSandbox or AppleSandbox gets a fresh box whose $HOME is a tmpfs, and
+// the CLI writes a session to $HOME/.claude/projects/<slug>/<id>.jsonl, so
+// without this mount the session dies with the box and --resume finds nothing.
+//
+// Only this workspace's session folder is mounted, read-write: hostDir/<slug>
+// at $HOME/.claude/projects/<slug>, where <slug> is ProjectSlug of the
+// directory claude runs in inside the box (s.WorkDir()). The folder is created
+// (0700) if missing. Boxes never see the sessions of other workspaces, nor
+// credentials, settings or anything else of a ~/.claude. A run whose
+// Input.WorkDir is a subdirectory has its own slug and needs its own mount.
+//
+// hostDir is a directory the caller owns, e.g. a state dir of the service.
+// Pointing it at the real ~/.claude/projects shares sessions with the local
+// Claude Code — a deliberate choice, not a default. Add the Mount to
+// s.Mounts; it can sit next to KnowledgeMounts (its read-only memory mount
+// lands inside this one).
+func SessionMount(hostDir string, s Sandbox) (Mount, error) {
+	if !filepath.IsAbs(hostDir) {
+		return Mount{}, fmt.Errorf("sessions: %q must be an absolute path", hostDir)
+	}
+	slug := ProjectSlug(filepath.Clean(s.WorkDir()))
+	dir := filepath.Join(filepath.Clean(hostDir), slug)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return Mount{}, fmt.Errorf("sessions: %w", err)
+	}
+	return Mount{HostPath: dir, Target: filepath.Join(agentHome, ".claude", "projects", slug), Writable: true}, nil
+}

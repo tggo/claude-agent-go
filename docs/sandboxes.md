@@ -200,6 +200,51 @@ set -a; . ./.env; set +a     # CAG_TEST_ANTHROPIC_API_KEY [+ CAG_TEST_ANTHROPIC_
 go run ./examples/knowledge-transfer -trials 3
 ```
 
+## Keeping a conversation across runs
+
+In `DockerSandbox` and `AppleSandbox` every run is a fresh box, and its
+`$HOME` is a tmpfs. The CLI writes the session to
+`$HOME/.claude/projects/<slug>/<id>.jsonl`, so the session dies with the box.
+The next `runner.RunStream` with `Input.Resume` fails with
+`No conversation found with session ID`. The workspace on the host does stay.
+
+There are three ways to keep a conversation. Pick by how often messages come:
+
+| Shape of the work | Use | Box lifetime |
+|---|---|---|
+| A live flow: many turns in a row, one process | `client.Client` over the sandbox | one box from `New` until `Close`; all `Query` calls share it |
+| Rare messages, minutes or hours apart (a task chat, one `claude -p --resume` per message) | `runner` + `transport.SessionMount` | a fresh box per message, nothing idles; the session lives in a host folder |
+| A warm environment with installed dependencies, reused per repo | `SbxSandbox` | one VM per sandbox name; `$HOME` survives between runs |
+
+A graph that runs `Agent` nodes through `runner` gets a box per node, so it
+is the second row. Each node sees the files the previous node left in the
+workspace, but its conversation comes back only through `Resume` +
+`SessionMount`.
+
+```go
+m, err := transport.SessionMount("/var/lib/myservice/sessions", sb.Sandbox)
+sb.Mounts = append(sb.Mounts, m)
+
+first, _ := runner.New(runner.WithTransport(sb)).RunStream(ctx, runner.Input{WorkDir: ws, Prompt: "..."}, nil)
+// later, in another box:
+next, _ := runner.New(runner.WithTransport(sb)).RunStream(ctx, runner.Input{WorkDir: ws, Prompt: "...", Resume: first.SessionID}, nil)
+```
+
+`SessionMount` mounts read-write only `<hostDir>/<slug>`, at
+`$HOME/.claude/projects/<slug>`. The slug is the slug of the directory claude
+runs in inside the box. The mount creates the folder with mode 0700. A box sees only its own workspace's sessions,
+never other workspaces' sessions and never credentials or settings. Use a
+state directory of your service as `hostDir`. Pointing it at the real
+`~/.claude/projects` shares sessions with your local Claude Code. Do that only
+on purpose. A run whose `Input.WorkDir` is a subdirectory has its own slug
+and needs its own mount. The mount fits next to `KnowledgeMounts`: the
+read-only memory mount sits inside it.
+
+The integration test `TestIntegrationSandboxResumeAcrossRuns` (runner) checks
+both sides. Without the mount, the resume fails with the CLI's
+no-conversation error. With the mount, the second box answers with a code
+word told only to the first box.
+
 ## MCP servers
 
 MCP in a sandbox is **deny-by-default**. Every sandbox backend runs claude
@@ -272,6 +317,8 @@ Integration tests run against the real runtimes and assert the effect:
   bypass attempts.
 - The key is in neither the env nor the files.
 - Cancel removes the box.
+- With `SessionMount`, a run in a new box resumes the session of an earlier
+  one; without it, the resume fails.
 
 Each test was also run with its protection removed, to confirm that it fails.
 End-to-end, the real `claude` answers from inside every backend:

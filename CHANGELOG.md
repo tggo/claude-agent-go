@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `transport.SessionMount(hostDir, sandbox)`: keeps the CLI's sessions across sandbox runs, so `runner` + `Input.Resume` works in `DockerSandbox` and `AppleSandbox`. Until now each fresh box lost the session with its tmpfs `$HOME`. Only this workspace's `projects/<slug>` folder is mounted, read-write. `docs/sandboxes.md` now explains how to pick a box lifetime: `client`, `runner` + `SessionMount`, or sbx.
+
 ## [0.8.0] - 2026-11-28
 
 ### Breaking

@@ -80,3 +80,33 @@ func TestKnowledgeMounts(t *testing.T) {
 		t.Errorf("empty: %v %v", ms, err)
 	}
 }
+
+func TestSessionMount(t *testing.T) {
+	dir := t.TempDir()
+	m, err := SessionMount(dir, Sandbox{Workspace: Workspace{HostPath: "/w/proj/"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Mount{HostPath: filepath.Join(dir, "-w-proj"), Target: "/home/agent/.claude/projects/-w-proj", Writable: true}
+	if m != want {
+		t.Fatalf("got %+v", m)
+	}
+	if fi, err := os.Stat(m.HostPath); err != nil || !fi.IsDir() || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("host dir: %v %v", fi, err)
+	}
+
+	// Clone mode: keyed by the in-box working directory.
+	m, err = SessionMount(dir, Sandbox{Workspace: Workspace{HostPath: "/w/proj", Mode: WorkspaceClone}})
+	if err != nil || m.Target != "/home/agent/.claude/projects/-home-agent-work" {
+		t.Fatalf("clone: %+v %v", m, err)
+	}
+
+	if _, err := SessionMount("rel", Sandbox{Workspace: Workspace{HostPath: "/w"}}); err == nil {
+		t.Error("relative hostDir accepted")
+	}
+	file := filepath.Join(dir, "f")
+	_ = os.WriteFile(file, nil, 0o600)
+	if _, err := SessionMount(file, Sandbox{Workspace: Workspace{HostPath: "/w"}}); err == nil {
+		t.Error("hostDir under a file accepted")
+	}
+}
