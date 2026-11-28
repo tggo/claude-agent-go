@@ -21,6 +21,7 @@ func TestProjectSlug(t *testing.T) {
 func TestKnowledgeMounts(t *testing.T) {
 	dir := t.TempDir()
 	ws := "/w/proj"
+	sb := Sandbox{Workspace: Workspace{HostPath: ws + "/"}} // a trailing slash must not change the slug
 	mem := filepath.Join(dir, "projects", ProjectSlug(ws), "memory")
 	real := filepath.Join(t.TempDir(), "real-skill")
 	for _, d := range []string{mem, filepath.Join(dir, "skills", "a"), real, filepath.Join(dir, "agents")} {
@@ -29,9 +30,13 @@ func TestKnowledgeMounts(t *testing.T) {
 		}
 	}
 	_ = os.WriteFile(filepath.Join(dir, "CLAUDE.md"), []byte("x"), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "skills", "README"), []byte("x"), 0o644) // a file: skipped
 	_ = os.Symlink(real, filepath.Join(dir, "skills", "linked"))
+	_ = os.Symlink("/nonexistent", filepath.Join(dir, "skills", "dangling"))
+	realResolved, _ := filepath.EvalSymlinks(real)
+	h := "/home/agent/.claude/"
 
-	ms, err := KnowledgeMounts(dir, ws)
+	ms, err := KnowledgeMounts(dir, sb)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,14 +47,14 @@ func TestKnowledgeMounts(t *testing.T) {
 		}
 		got[m.Target] = m.HostPath
 	}
-	h := "/home/agent/.claude/"
-	if len(ms) != 4 || got[h+"CLAUDE.md"] == "" || got[h+"skills"] == "" || got[h+"agents"] == "" ||
-		got[h+"projects/"+ProjectSlug(ws)+"/memory"] == "" {
+	if len(ms) != 5 || got[h+"CLAUDE.md"] == "" || got[h+"skills/a"] == "" || got[h+"agents"] == "" ||
+		got[h+"skills/linked"] != realResolved || got[h+"projects/"+ProjectSlug(ws)+"/memory"] == "" {
 		t.Fatalf("mounts %v", got)
 	}
 
-	// Named skills only; a symlinked skill mounts its real directory.
-	ms, err = KnowledgeMounts(dir, ws, "a", "linked", "absent")
+	// Clone mode: memory comes from the host slug, lands under the in-box cwd's.
+	clone := Sandbox{Workspace: Workspace{HostPath: ws, Mode: WorkspaceClone}}
+	ms, err = KnowledgeMounts(dir, clone, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,24 +62,21 @@ func TestKnowledgeMounts(t *testing.T) {
 	for _, m := range ms {
 		got[m.Target] = m.HostPath
 	}
-	realResolved, _ := filepath.EvalSymlinks(real)
-	if got[h+"skills"] != "" || got[h+"skills/a"] == "" || got[h+"skills/linked"] != realResolved {
-		t.Fatalf("named skills %v", got)
+	if got[h+"projects/"+ProjectSlug("/home/agent/work")+"/memory"] == "" || got[h+"skills/linked"] != "" || got[h+"skills/a"] == "" {
+		t.Fatalf("clone mounts %v", got)
 	}
 
 	for _, bad := range []string{"", "..", "a/b"} {
-		if _, err := KnowledgeMounts(dir, ws, bad); err == nil {
+		if _, err := KnowledgeMounts(dir, sb, bad); err == nil {
 			t.Errorf("skill %q accepted", bad)
 		}
 	}
-	// A directory where a file is expected is an error.
 	odd := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(odd, "CLAUDE.md"), 0o755)
-	if _, err := KnowledgeMounts(odd, ws); err == nil {
+	if _, err := KnowledgeMounts(odd, sb); err == nil {
 		t.Error("CLAUDE.md directory accepted")
 	}
-	// An empty directory gives no mounts.
-	if ms, err := KnowledgeMounts(t.TempDir(), ws); err != nil || len(ms) != 0 {
+	if ms, err := KnowledgeMounts(t.TempDir(), sb); err != nil || len(ms) != 0 {
 		t.Errorf("empty: %v %v", ms, err)
 	}
 }

@@ -738,7 +738,7 @@ r := runner.New(runner.WithTransport(transport.DockerSandbox{
 | `SbxSandbox` | a microVM per sandbox (sbx) | sbx's own policy and proxy |
 
 Hardened by default: non-root user, read-only root, no capabilities, no
-network, CPU/memory/pids caps. `transport.KnowledgeMounts(~/.claude, repo)`
+network, CPU/memory/pids caps. `transport.KnowledgeMounts(~/.claude, sandbox)`
 carries your user CLAUDE.md, this project's memory and your skills in,
 read-only, so the agent knows what it knows locally. Every claim is an integration test against
 the real runtime. See [docs/sandboxes.md](docs/sandboxes.md) for the

@@ -16,7 +16,8 @@ import (
 // read from the local Claude Code config: name, URL and credential are given
 // explicitly, and a sandbox has no MCP server that is not listed here.
 type MCPServer struct {
-	// Name is the server name the agent sees (tools are mcp__<Name>__*).
+	// Name is the server name the agent sees (tools are mcp__<Name>__*):
+	// lowercase letters, digits and '-', at most 36 characters.
 	Name string
 	// URL is the server's endpoint, reached by the gateway (not the agent).
 	URL string
@@ -26,7 +27,10 @@ type MCPServer struct {
 	Value string
 }
 
-var mcpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+// mcpName is the gateway's route-name rule ([a-z0-9-], at most 40 bytes)
+// minus the "mcp-" prefix. One rule for both helpers also keeps sbx's derived
+// env names (CAG_MCP_<NAME>) distinct: '-' is the only separator.
+var mcpName = regexp.MustCompile(`^[a-z0-9-]{1,36}$`)
 
 // MCPRoutes turns servers into gateway routes, which hold the credentials,
 // and the --mcp-config JSON for the agent, which points each server at its
@@ -51,7 +55,7 @@ func MCPRoutes(servers ...MCPServer) ([]GatewayRoute, string, error) {
 			h = "Authorization"
 		}
 		routes = append(routes, GatewayRoute{Name: "mcp-" + s.Name, Upstream: s.URL, Header: h, Value: s.Value})
-		cfg[s.Name] = mcp.ServerConfig{Type: "http", URL: GatewayURL("mcp-"+s.Name) + "/"}
+		cfg[s.Name] = mcp.ServerConfig{Type: "http", URL: GatewayURL("mcp-"+s.Name) + "/"} // "/" maps to URL itself
 	}
 	js, err := mcp.ConfigJSON(cfg)
 	if err != nil {

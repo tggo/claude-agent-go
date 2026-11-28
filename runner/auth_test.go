@@ -76,3 +76,27 @@ func TestRunStreamResultAuthError(t *testing.T) {
 	require.True(t, ok, "err = %v", err)
 	assert.Equal(t, 401, ae.Status)
 }
+
+func TestAuthEventsReachProgressAndCost(t *testing.T) {
+	bin := shFake(t, initLine+"\n"+
+		`echo '{"type":"system","subtype":"api_retry","attempt":1,"error_status":401}'`+"\nsleep 20\n")
+	var sawRetry bool
+	_, err := New(WithBinary(bin)).RunStream(context.Background(), Input{Prompt: "x"}, func(ev claudecli.StreamEvent, _ int) {
+		if ev.Subtype == "api_retry" {
+			sawRetry = true
+		}
+	})
+	_, ok := claudecli.IsAuthError(err)
+	require.True(t, ok, "err = %v", err)
+	assert.True(t, sawRetry, "progress did not see the api_retry event")
+
+	// A final 401 result keeps its cost; a 403 api_retry is left to the CLI.
+	bin = shFake(t, initLine+"\n"+
+		`echo '{"type":"system","subtype":"api_retry","attempt":1,"error_status":403}'`+"\n"+
+		`echo '{"type":"result","is_error":true,"api_error_status":401,"total_cost_usd":0.02,"session_id":"sess-x"}'`)
+	res, err := New(WithBinary(bin)).RunStream(context.Background(), Input{Prompt: "x"}, nil)
+	_, ok = claudecli.IsAuthError(err)
+	require.True(t, ok, "err = %v", err)
+	require.NotNil(t, res)
+	assert.InDelta(t, 0.02, res.TotalCostUSD, 1e-9)
+}

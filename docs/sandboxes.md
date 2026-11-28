@@ -170,12 +170,14 @@ with the workspace.
 
 ```go
 home, _ := os.UserHomeDir()
-mounts, err := transport.KnowledgeMounts(filepath.Join(home, ".claude"), repo) // or name skills: ..., "go-review"
+mounts, err := transport.KnowledgeMounts(filepath.Join(home, ".claude"), sb.Sandbox) // or name skills: ..., "go-review"
 sb.Mounts = append(sb.Mounts, mounts...)
 ```
 
-Symlinked skills are resolved before mounting, because a link would point
-at a path that does not exist inside the sandbox.
+Each skill is mounted on its own and symlinks are resolved, because a link
+would point at a path that does not exist inside the sandbox. In clone mode
+the memory is read under the host checkout's slug and mounted under the slug
+of `/home/agent/work`, where claude runs.
 
 **Measured** with `examples/knowledge-transfer`, which uses a fixture
 `~/.claude` with one fact per layer and deterministic checks. Haiku, 3 runs

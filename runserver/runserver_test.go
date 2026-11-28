@@ -230,3 +230,45 @@ func TestTail(t *testing.T) {
 	assert.Equal(t, -1, exitCode(io.EOF))
 	assert.True(t, bytes.Equal(nil, nil))
 }
+
+func TestExitWhileStdinOpen(t *testing.T) {
+	// The CLI exits on its own while the caller's stdin stays open (an
+	// interactive session whose claude crashed): the run must still end.
+	rem := serve(t, shScript(t, "echo bye; exit 4\n"))
+	p, err := rem.Start(context.Background(), nil, transport.CommandOpts{}, transport.Stdio{}) // stdin pipe left open
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		b, _ := io.ReadAll(p.Stdout())
+		assert.Equal(t, "bye\n", string(b))
+		done <- p.Wait()
+	}()
+	select {
+	case err := <-done:
+		var ee *transport.RemoteExitError
+		require.ErrorAs(t, err, &ee)
+		assert.Equal(t, 4, ee.ExitCode())
+	case <-time.After(15 * time.Second):
+		t.Fatal("run did not end while stdin was open")
+	}
+	_ = p.Stdin().Close()
+}
+
+func TestHeaderLineTooLong(t *testing.T) {
+	rem := serve(t, shScript(t, "true\n"))
+	req, _ := http.NewRequest(http.MethodPost, rem.URL+"/v1/run", io.LimitReader(zeros{}, 2<<20))
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}

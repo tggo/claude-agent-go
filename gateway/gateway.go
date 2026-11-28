@@ -138,7 +138,10 @@ func singleJoin(a, b string) string {
 			return "/"
 		}
 		return b
-	case b == "":
+	case b == "" || b == "/":
+		// "/r/name/" means the upstream URL itself, not upstream+"/":
+		// "https://host/mcp" must stay "/mcp", which servers route apart
+		// from "/mcp/".
 		return a
 	}
 	return strings.TrimSuffix(a, "/") + "/" + strings.TrimPrefix(b, "/")

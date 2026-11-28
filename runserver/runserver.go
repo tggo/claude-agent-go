@@ -43,6 +43,9 @@ const (
 	TrailerStderr   = transport.RemoteTrailerStderr
 )
 
+// maxHeaderLine caps the JSON line that opens a run.
+const maxHeaderLine = 1 << 20
+
 // MinSecretLen is the shortest accepted shared secret.
 const MinSecretLen = 24
 
@@ -120,14 +123,20 @@ func (s *server) auth(next http.Handler) http.Handler {
 }
 
 func (s *server) run(w http.ResponseWriter, r *http.Request) {
-	body := bufio.NewReader(r.Body)
-	line, err := body.ReadBytes('\n')
+	// The header line is bounded by the buffer: ReadSlice fails with
+	// ErrBufferFull instead of growing without limit.
+	body := bufio.NewReaderSize(r.Body, maxHeaderLine)
+	line, err := body.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		http.Error(w, "request line too long", http.StatusRequestEntityTooLarge)
+		return
+	}
 	if err != nil && !errors.Is(err, io.EOF) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
 	var req Request
-	if len(line) > 1<<20 || json.Unmarshal(line, &req) != nil {
+	if json.Unmarshal(line, &req) != nil {
 		http.Error(w, "bad request: first line must be a JSON Request", http.StatusBadRequest)
 		return
 	}
@@ -161,7 +170,10 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	out := &flushWriter{w: w, rc: http.NewResponseController(w)}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Trailer", TrailerExitCode+", "+TrailerStderr)
-	proc, err := transport.Start(ctx, s.cfg.Transport, req.Args, opt, transport.Stdio{Stdin: body, Stdout: out, Stderr: stderr})
+	// Stdin through a pipe we feed ourselves: given the body as a reader,
+	// exec's Wait would wait for its copier, which is blocked reading a body
+	// the caller may keep open after the process has exited.
+	proc, err := transport.Start(ctx, s.cfg.Transport, req.Args, opt, transport.Stdio{Stdout: out, Stderr: stderr})
 	if err != nil {
 		s.cfg.Logger.Warn("runserver: start failed", "err", err)
 		w.Header().Del("Trailer")
@@ -169,6 +181,10 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.start()
+	go func() {
+		_, _ = io.Copy(proc.Stdin(), body)
+		_ = proc.Stdin().Close()
+	}()
 
 	done := make(chan struct{})
 	stopped := make(chan struct{})

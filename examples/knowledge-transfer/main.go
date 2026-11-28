@@ -172,7 +172,7 @@ func runOne(ctx context.Context, cfg, claudeDir, home, ws, prompt, model, image,
 			Network:   transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts},
 		}
 		if cfg == "sandbox-knowledge" {
-			mounts, err := transport.KnowledgeMounts(claudeDir, ws)
+			mounts, err := transport.KnowledgeMounts(claudeDir, sb)
 			if err != nil {
 				return "", err
 			}

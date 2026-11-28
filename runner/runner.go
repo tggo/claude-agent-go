@@ -422,22 +422,18 @@ scan:
 		if ev.IsResult() {
 			resultEvent = ev
 		}
-		if status, ok := ev.AuthFailure(); ok {
-			// The CLI would retry a rejected key for minutes; stop now.
-			abort(&claudecli.AuthError{Status: status, SessionID: sessionID})
-			break scan
-		}
-		if status, ok := ev.ResultAuthFailure(); ok {
-			// Retries exhausted (or WithAPIRetries(0)): the key was rejected.
-			abort(&claudecli.AuthError{Status: status, SessionID: sessionID})
-			break scan
-		}
 		if perr := r.pluginEvent(ctx, *ev); perr != nil {
 			abort(perr)
 			break scan
 		}
 		if progress != nil {
 			progress(*ev, eventNum)
+		}
+		if status, ok := ev.AuthFailure(); ok {
+			// The CLI would retry a rejected key for minutes; stop now. Plugins
+			// and progress have seen the event.
+			abort(&claudecli.AuthError{Status: status, SessionID: sessionID})
+			break scan
 		}
 	}
 	scanErr := scanner.Err()
@@ -509,6 +505,11 @@ scan:
 	res.NumTurns = resultEvent.NumTurns
 	res.IsError = resultEvent.IsError
 	res.Subtype = resultEvent.Subtype
+	if status, ok := resultEvent.ResultAuthFailure(); ok {
+		// Retries exhausted (or WithAPIRetries(0)): the key was rejected. The
+		// result, with its cost, comes back alongside the error.
+		return res, &claudecli.AuthError{Status: status, SessionID: res.SessionID}
+	}
 
 	r.cfg.Logger.Info("claude cli: done", "mode", "stream", "events", eventNum, "cost_usd", res.TotalCostUSD, "turns", res.NumTurns, "duration", res.Duration)
 	return res, nil

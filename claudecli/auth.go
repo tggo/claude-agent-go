@@ -6,10 +6,11 @@ import (
 	"fmt"
 )
 
-// AuthFailure reports whether this is a system/api_retry event for a 401 or
-// 403: the CLI retries those like any API error (10 attempts with backoff,
-// minutes in total), but a bad key does not get better. The status is
-// returned so the caller can stop the run at once with an AuthError.
+// AuthFailure reports whether this is a system/api_retry event for a 401:
+// the CLI retries it like any API error (10 attempts with backoff, minutes in
+// total), but a rejected key does not get better. The status is returned so
+// the caller can stop the run at once with an AuthError. A 403 is left to the
+// CLI's retries: a proxy or WAF can return one transiently.
 func (e *StreamEvent) AuthFailure() (status int, ok bool) {
 	if e.Type != "system" || e.Subtype != "api_retry" {
 		return 0, false
@@ -17,7 +18,7 @@ func (e *StreamEvent) AuthFailure() (status int, ok bool) {
 	var r struct {
 		Status int `json:"error_status"`
 	}
-	if json.Unmarshal(e.Raw, &r) != nil || (r.Status != 401 && r.Status != 403) {
+	if json.Unmarshal(e.Raw, &r) != nil || r.Status != 401 {
 		return 0, false
 	}
 	return r.Status, true

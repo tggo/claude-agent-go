@@ -12,7 +12,7 @@ func TestAuthFailure(t *testing.T) {
 		ok     bool
 	}{
 		{`{"type":"system","subtype":"api_retry","attempt":1,"error_status":401,"error":"authentication_failed"}`, 401, true},
-		{`{"type":"system","subtype":"api_retry","error_status":403}`, 403, true},
+		{`{"type":"system","subtype":"api_retry","error_status":403}`, 0, false},
 		{`{"type":"system","subtype":"api_retry","error_status":529}`, 0, false},
 		{`{"type":"system","subtype":"api_retry","error_status":"401"}`, 0, false},
 		{`{"type":"system","subtype":"init","error_status":401}`, 0, false},
@@ -51,4 +51,22 @@ func TestAuthStatus(t *testing.T) {
 			t.Error(l)
 		}
 	}
+}
+
+func FuzzAuthStatus(f *testing.F) {
+	for _, s := range []string{`401`, `"403"`, `"401x"`, `4.01e2`, `null`, `""`, `"\"401\""`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		st, ok := AuthStatus([]byte(raw))
+		if ok && st != 401 && st != 403 {
+			t.Fatalf("%q: ok with status %d", raw, st)
+		}
+		ev := ParseStreamLine([]byte(`{"type":"result","api_error_status":` + raw + `}`))
+		if ev != nil {
+			if st, ok := ev.ResultAuthFailure(); ok && st != 401 && st != 403 {
+				t.Fatalf("result %q: %d", raw, st)
+			}
+		}
+	})
 }

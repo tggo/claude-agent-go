@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,7 +242,7 @@ func (b SbxSandbox) Kit() (string, error) {
 // the kit directory kitDir.
 func (b SbxSandbox) createArgs(s Sandbox, kitDir string, denies []string) []string {
 	a := []string{"create", "--name", s.Name,
-		"--cpus", strconv.Itoa(int(s.CPUs + 0.999)),
+		"--cpus", strconv.Itoa(int(math.Ceil(s.CPUs))),
 		"--memory", strconv.Itoa(s.MemoryMB) + "m",
 		"--no-progress"}
 	if b.Pull != "" {
