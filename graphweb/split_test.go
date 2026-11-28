@@ -154,3 +154,22 @@ func TestSplitEndpointAggregatesOverAPeriod(t *testing.T) {
 	code, _ = get("?period=soon")
 	assert.Equal(t, http.StatusBadRequest, code)
 }
+
+// An interrupt is a person's wait even when its node ended as paused: the
+// router example parks a run this way, and it must not read as "paused".
+func TestSplitCountsAnInterruptOnAPausedNodeAsWaiting(t *testing.T) {
+	evs := []Event{
+		evAt("r", 0, TypeGraphStart, "", 0),
+		evAt("r", 0, TypeNodeStart, "ask", 1),
+		{Run: "r", TS: evAt("r", 5, "", "", 0).TS, Type: TypeNodeEnd, Node: "ask", Step: 1, Paused: true},
+		evAt("r", 6, TypeInterrupt, "ask", 1),
+		evAt("r", 16, TypeResume, "ask", 1),
+		evAt("r", 16, TypeNodeStart, "ask", 1),
+		evAt("r", 17, TypeNodeEnd, "ask", 1),
+		evAt("r", 17, TypeGraphEnd, "", 0),
+	}
+	sp := splitRun(evs, time.Time{})
+	assert.EqualValues(t, 10000, sp.WaitingMS)
+	assert.EqualValues(t, 1000, sp.PausedMS, "only the second before the question was asked")
+	assert.Equal(t, sp.TotalMS, sp.PartsMS())
+}

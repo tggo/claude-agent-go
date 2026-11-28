@@ -24,6 +24,22 @@ body{background:var(--bg);color:var(--text);font-family:var(--ui);font-size:14px
 button,input,select{font:inherit;color:inherit}
 .app{display:grid;grid-template-rows:auto auto 1fr auto;grid-template-columns:minmax(0,1fr);height:100%}
 header{display:flex;align-items:center;gap:18px;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--surface);flex-wrap:wrap}
+.hbreak{display:none}
+/* narrow: three rows that always hold the same things (who, state and actions, then the numbers), so a longer text never wraps a button down */
+@media (max-width:1100px){ /* two rows: who and what is going on and the actions, then the numbers */
+  header{gap:8px 14px}
+  .brand,#gname,#runsel,#boardbtn,#status,.needwrap,#pausebtn,#bsbtn{order:1}#pausebtn{margin-left:auto}
+  .hb2{display:block;flex-basis:100%;height:0;order:2}
+  header .stat:not(#gname),#path,header .spacer,#mode,#galbtn{order:3}
+  #path{flex:1 1 0;min-width:0;max-width:none}header .spacer{display:none}
+}
+@media (max-width:760px){ /* three rows: who, then the state and the actions, then the numbers */
+  .hb1{display:block;flex-basis:100%;height:0;order:2}
+  #status,.needwrap,#pausebtn,#bsbtn{order:3}
+  .hb2{order:4}
+  header .stat:not(#gname),#path,header .spacer,#mode,#galbtn{order:5}
+}
+@media (max-width:520px){header{gap:8px}.brand{display:none}#gname{max-width:24vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#runsel{max-width:40vw}.pl{display:none}}
 .brand{font-family:var(--mono);font-weight:600;letter-spacing:-.02em}
 .brand b{color:var(--accent)}
 .pill{font-family:var(--mono);font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
@@ -39,8 +55,7 @@ header{display:flex;align-items:center;gap:18px;padding:8px 16px;border-bottom:1
 .btn{background:var(--raised);border:1px solid var(--line);border-radius:7px;padding:4px 12px;cursor:pointer;font-family:var(--mono);font-size:12.5px}
 .btn:hover{border-color:var(--accent)}
 /* freshness: a view that stopped hearing from the server is dimmed, not hidden */
-main,#metrics{transition:opacity .2s}
-html.stale main,html.stale #metrics,html.stale #status,html.stale #needbtn,html.stale header .stat:not(#mode),html.stale #path,html.stale #gname{opacity:.75;transition:opacity .2s}
+html.stale main,html.stale #metrics,html.stale #status,html.stale #needbtn,html.stale header .stat:not(#mode),html.stale #path,html.stale #gname{filter:grayscale(1)} /* no opacity: text keeps its contrast and nothing shows through */
 #mode{flex:none;white-space:nowrap;min-width:5.5ch;text-align:right}
 #mode.stale{color:var(--warn);font-weight:600}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
@@ -53,7 +68,7 @@ html.stale main,html.stale #metrics,html.stale #status,html.stale #needbtn,html.
 .needit{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;width:100%;padding:7px 9px;border-radius:7px;cursor:pointer}
 .needit:hover{background:var(--raised)}
 .needit .nt{display:flex;gap:8px;align-items:baseline}.needit b{font-size:13px;font-weight:500;overflow-wrap:anywhere;flex:1;min-width:0}
-.needit .nk{font-family:var(--mono);font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--warn);flex:none}.needit .nk.failed{color:var(--bad)}
+.needit .nk{font-family:var(--mono);font-size:11.5px;text-transform:uppercase;letter-spacing:0;color:var(--warn);flex:none}.needit .nk.failed{color:var(--bad)}
 .needit .nw{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .btn.primary{border-color:var(--accent-strong);color:var(--accent)}
 .btn.warn{border-color:var(--warn);color:var(--warn)}
@@ -190,6 +205,11 @@ footer{border-top:1px solid var(--line);background:var(--surface)}
 .metrics{display:flex;gap:0;border-bottom:1px solid var(--line);background:var(--bg);padding:0 8px;overflow-x:auto}
 .metrics .mc{padding:7px 18px 8px 8px;min-width:96px}
 .metrics .ml{font-size:11.5px;color:var(--muted)}
+.metrics .mv.eta{font-size:13.5px;white-space:nowrap;line-height:18px}.metrics .mv.eta.none{font-size:12px;color:var(--muted)}
+.metrics button.mc{all:unset;box-sizing:border-box;padding:7px 18px 8px 8px;min-width:200px;cursor:pointer;border-radius:6px}
+.metrics button.mc:hover .mv{text-decoration:underline dotted}.metrics button.mc:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#etapop .tech{color:var(--muted);font-size:12px}#etapop{font-size:12.5px;line-height:1.45;padding:10px 12px}#etapop p{margin:0 0 6px}#etapop p:last-child{margin:0}#etapop b{font-weight:500}
+.slowtag{color:var(--warn);font-family:var(--mono);font-size:11.5px}
 .metrics .mv{font-family:var(--mono);font-size:15px;font-variant-numeric:tabular-nums;color:var(--text);margin-top:1px}
 .metrics .mv.bad{color:var(--bad)}
 .metrics .ag{margin-left:auto;align-self:center;font-family:var(--mono);font-size:12.5px;color:var(--muted);white-space:nowrap;padding:0 8px}
@@ -254,6 +274,8 @@ footer{border-top:1px solid var(--line);background:var(--surface)}
 .node.done rect.box{stroke:var(--accent-dim)}
 .node.failed rect.box{stroke:var(--bad);stroke-width:2.2;fill:color-mix(in srgb,var(--bad) 12%,var(--surface))}
 .node.waiting rect.box,.node.paused rect.box{stroke:var(--warn);stroke-width:2.2}
+.node.slow rect.box{stroke:var(--warn);stroke-width:2.2;stroke-dasharray:6 3} /* slower than 9 in 10 past runs: amber, never red */
+.node.failed.slow rect.box{stroke:var(--bad);stroke-dasharray:none}
 .node.sel rect.box{filter:drop-shadow(0 0 7px color-mix(in srgb,var(--accent) 55%,transparent))}
 .node.start circle,.node.end circle{fill:var(--raised);stroke:var(--faint);stroke-width:1.5}
 .node.end circle.in{fill:var(--faint)} .node.start text,.node.end text{font-family:var(--mono);font-size:10px;fill:var(--muted)}
@@ -310,7 +332,7 @@ footer{border-top:1px solid var(--line);background:var(--surface)}
 .pd{fill:var(--faint)}.pd.running{fill:var(--accent)}.pd.done{fill:var(--ok)}.pd.failed{fill:var(--bad)}.pd.waiting{fill:var(--warn)}
 .node.cgroup rect.box{fill:color-mix(in srgb,var(--accent) 8%,var(--surface));stroke:color-mix(in srgb,var(--accent) 35%,var(--line))}
 .empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);font-family:var(--mono)}
-@media (max-width:900px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:55vh 1fr}aside{border-left:0;border-top:1px solid var(--line)}}
+@media (max-width:900px){main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,55%) minmax(0,1fr);overflow:hidden}aside{border-left:0;border-top:1px solid var(--line)}}
 /* board: runs of this graph under the router, in the column of the workflow they were routed to */
 #board{position:absolute;inset:0;z-index:6;overflow:auto;background:var(--bg);padding:22px 18px 40px}
 #board[hidden]{display:none}
@@ -348,7 +370,7 @@ main.boardon{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr
 .bcard.cur{box-shadow:0 0 0 1px var(--accent)}
 .bt{display:flex;gap:8px;align-items:flex-start}.bt b{font-size:13px;line-height:1.3;overflow-wrap:anywhere;flex:1;min-width:0}.bt .pill{font-size:10px;padding:0 6px;flex:none}
 .bmeta{display:flex;gap:10px;font-family:var(--mono);font-size:11px;color:var(--muted);flex-wrap:wrap}
-.bmeta .err{color:var(--bad)}
+.bmeta .err{color:var(--bad)}.bmeta .eta{color:var(--text)}
 .btags{display:flex;gap:5px;flex-wrap:wrap}.btags span{font-size:11px;padding:0 7px;border-radius:5px;border:1px solid var(--line);color:var(--muted)}
 .bconf{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11px;color:var(--muted)}.bconf i{flex:1;height:3px;border-radius:2px;background:var(--line);overflow:hidden}.bconf i u{display:block;height:100%;background:var(--accent)}
 @media (max-width:900px){.blanes{grid-auto-flow:row;grid-template-columns:minmax(0,1fr);grid-auto-columns:auto}.blanes.wired .blane::before,.blanes.wired .blane::after,.bhub.haslanes::after{display:none}.bhub{margin-bottom:14px}}
@@ -369,18 +391,21 @@ html[data-embed="1"] .app{height:100%}
     <span id="gname" class="stat"></span>
     <select id="runsel" class="btn" hidden aria-label="run"></select>
     <button id="boardbtn" class="btn" hidden aria-pressed="false" title="every run of this graph, by the workflow it was routed to (b)">board</button>
+    <span class="hbreak hb1"></span>
     <span id="status" class="pill">idle</span>
     <span class="needwrap"><button id="needbtn" class="pill need" type="button" hidden aria-expanded="false" aria-haspopup="true" aria-controls="needpop"></button><div id="needpop" class="needpop" role="group" aria-label="runs that need a person" hidden></div></span>
+    <span class="hbreak hb2"></span>
     <span class="stat">cost <b id="cost">$0.0000</b></span>
     <span class="stat">elapsed <b id="elapsed">0.0s</b></span>
     <span id="path" class="path"></span>
     <span class="spacer"></span>
     <span id="mode" class="stat" role="status" aria-live="polite"></span>
     <button id="galbtn" class="btn" hidden aria-pressed="true">gallery</button>
-    <button id="pausebtn" class="btn warn" hidden>Pause before next</button>
+    <button id="pausebtn" class="btn warn pushr" hidden>Pause<span class="pl"> before next</span></button>
     <button id="bsbtn" class="pill bs" hidden aria-pressed="false" title="the babysitter that looks after this run">babysitter</button>
   </header>
   <div id="metrics" class="metrics" aria-label="run metrics"></div>
+  <div id="etapop" class="needpop" role="group" aria-label="how the ETA was made" hidden></div>
   <main>
     <section id="stage" aria-label="graph">
       <div class="toolbar" id="toolbar">
@@ -439,7 +464,7 @@ const API = p => (BOOT.base||'')+'api/'+p;
 (function(){ const q=new URLSearchParams(location.search), h=document.documentElement;
   if (['light','dark','auto'].includes(q.get('theme'))) h.dataset.theme=q.get('theme');
   if (q.get('embed')==='1') h.dataset.embed='1'; })();
-const SVGT = new Set(['svg','g','path','rect','circle','text','line','tspan','foreignObject']);
+const SVGT = new Set(['title','svg','g','path','rect','circle','text','line','tspan','foreignObject']);
 function el(tag, attrs, ...kids){
   const e = SVGT.has(tag) ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag);
   for (const k in (attrs||{})) { const v = attrs[k]; if (v==null||v===false) continue;
@@ -569,10 +594,11 @@ function fmtAgo(ms){ const s = Math.max(1,Math.round(ms/1000)); return s<60 ? s+
 function checkFresh(){
   const age = Date.now()-F.heard, stale = F.err || age>STALE_AFTER, mode = $('mode');
   F.stale = stale; S.stale = stale;
-  if (F.shown!==stale){ F.shown = stale; // text and class change only with the state, so a screen reader hears it once
+  if (F.shown!==stale){ F.shown = stale; if (stale) S.frozenAt = Date.now(); // text and class change only with the state, so a screen reader hears it once
     document.documentElement.classList.toggle('stale', stale);
     mode.classList.toggle('stale', stale);
-    mode.textContent = stale ? 'stale' : BOOT.readOnly ? 'replay, not live' : 'live'; }
+    mode.textContent = stale ? 'stale' : BOOT.readOnly ? 'replay, not live' : 'live';
+    if (S.m) { paint(); } } // the ETA and the slow marks go with it
   mode.title = stale ? 'nothing from the server for '+fmtAgo(age)+', reconnecting'
     : BOOT.readOnly ? 'a recorded run: nothing here is happening now' : 'the server was heard from '+fmtAgo(age)+' ago';
   if (S.needOpen) placeNeed(); // the header may have wrapped differently since
@@ -738,7 +764,7 @@ function agentSteps(m, id, step){
   stepCache.set(ck, {n:evs.length, m, v}); return v;
 }
 function lastVisit(nm){ return nm && nm.visits.length ? nm.visits[nm.visits.length-1] : null; }
-function nowFor(m){ return (S.live && S.cursor===S.events.length && !m.end) ? Date.now() : (m.tLast||Date.now()); }
+function nowFor(m){ return (S.live && S.cursor===S.events.length && !m.end) ? (S.stale&&S.frozenAt ? S.frozenAt : Date.now()) : (m.tLast||Date.now()); }
 const CARD = {w:308, head:40, task:21, row:24, more:20, xp:82, foot:30, max:5};
 function isAgentNode(m, n){ return n.kind==='agent' || !!(m && Object.keys(m.agents).some(k=>k.startsWith(n.id+'#'))); }
 // cardModel describes what the node's card shows; its size feeds the layout.
@@ -1180,9 +1206,12 @@ function paint(){
   if (L && topo){
     topo.nodes.forEach(n=>{
       const g=L.nodeEls[n.id]; if (!g) return; const nm=m.nodes[n.id]; const status = nm?nm.status:'idle';
-      let cls='node '+status+' '+n.kind+(sel&&sel.node===n.id?' sel':'');
+      const slow = S.cursor===S.events.length ? slowOf(S.curRun).find(x=>x.node===n.id) : null;
+      let cls='node '+status+' '+n.kind+(sel&&sel.node===n.id?' sel':'')+(slow?' slow':'');
       if (n.kind==='end'){ const r=(m.edges&&Object.keys(m.edges).some(k=>k.endsWith('|__end__')&&m.edges[k].n>0)); if (r) cls+=' reached'; if (r&&(m.status==='failed'||m.status==='error')) cls+=' bad'; }
       g.setAttribute('class',cls);
+      { let ti = g.querySelector(':scope > title'); // SVG title: the tooltip and the accessible description
+        if (slow) { if (!ti) { ti = el('title'); g.prepend(ti); } ti.textContent = 'slower than '+Math.round(slow.pct*100)+'% of past runs ('+fmtLong(slow.ms)+')'; } else if (ti) ti.remove(); }
       if (n.kind!=='start'&&n.kind!=='end') renderCard(m,n,g);
       const bp=g.querySelector('.bp'); if (bp) bp.setAttribute('class','bp'+(S.bps.has(n.id)?' on':''));
       if (n.kind==='func' && isAgentNode(m,n)) g.classList.add('agent'); // tagged at runtime
@@ -1248,6 +1277,8 @@ function renderCard(m, n, g){
     pr?el('span',{class:'pb'},el('span',{style:`width:${Math.min(100,pr.done/pr.total*100).toFixed(1)}%`})):null,
     ni?el('span',{text:'🖼'+ni}):null, nt?el('span',{text:'📄'+nt}):null,
     visits>1?el('span',{text:'×'+visits}):null);
+  const slowN = S.cursor===S.events.length ? slowOf(S.curRun).find(x=>x.node===n.id) : null;
+  if (slowN) foot.prepend(el('span',{class:'slowtag',text:'slow · '}));
   const card=el('div',{class:'card'},
     el('div',{class:'ch'},
       el('span',{class:'ci',text:c.agent?'✦':n.kind==='parallel'?'⑃':c.watches.length?'◉':'ƒ'}),
@@ -1279,18 +1310,25 @@ function paintMetrics(m){
   const box=$('metrics'); if (!m || m.t0==null){ box.replaceChildren(); return; }
   const r=runMetrics(m), t1=m.end?m.tEnd:nowFor(m);
   const cells=[['Duration',fmtLong(t1-m.t0)],['Cost',trimCost(m.cost)],['Tokens',fmtTok(r.tokens)],['Model calls',r.modelCalls],['Tool calls',r.toolCalls],['Errors',r.errors,r.errors>0]];
-  const sig=cells.map(c=>c[1]).join('|')+'|'+r.agents+'|'+r.running;
+  if (!BOOT.readOnly) { const [l,v,cls,aria] = etaCell(m); cells.splice(1,0,[l,v,false,aria,cls,true]); }
+  const sig=cells.map(c=>c[0]+c[1]).join('|')+'|'+r.agents+'|'+r.running;
   if (box.dataset.sig===sig) return; box.dataset.sig=sig;
-  box.replaceChildren(...cells.map(([l,v,bad])=>el('div',{class:'mc'},el('div',{class:'ml',text:l}),el('div',{class:'mv'+(bad?' bad':''),text:v}))),
+  box.replaceChildren(...cells.map(([l,v,bad,aria,extra,isEta])=>isEta
+      ? el('button',{class:'mc etab',type:'button','aria-haspopup':'true','aria-expanded':String(etaOpen),'aria-controls':'etapop','aria-label':'Estimated time left: '+aria+(l.includes('·')?'. Over the last 24h shown ETAs were off by '+l.split('error ')[1]:'')+'. Press for how it was made.',onclick:ev=>{ ev.stopPropagation(); etaOpen=!etaOpen; paintEtaPop(); }},el('span',{class:'ml',text:l,style:'display:block'}),el('span',{class:'mv '+extra,text:v,style:'display:block'}))
+      : el('div',{class:'mc'},el('div',{class:'ml',text:l}),el('div',{class:'mv'+(bad?' bad':''),text:v}))),
     ...(r.agents?[el('span',{class:'ag'},r.agents+' agent'+(r.agents>1?'s':''),r.running?[' · ',el('b',{text:r.running+' running'})]:null)]:[]));
+  paintEtaPop();
 }
 function updateElapsed(){
   const m=S.m; if(!m||m.t0==null){ $('elapsed').textContent='0.0s'; return; }
   const running = !m.end && S.cursor===S.events.length && S.live && !S.stale;
-  const t1 = m.end ? m.tEnd : running ? Date.now() : m.tLast;
+  const live0 = !m.end && S.cursor===S.events.length && S.live, t1 = m.end ? m.tEnd : running ? Date.now() : (live0 && S.stale && S.frozenAt) ? S.frozenAt : m.tLast;
   $('elapsed').textContent = ((t1-m.t0)/1000).toFixed(1)+'s';
+  $('elapsed').title = live0 && S.stale ? 'frozen: nothing from the server since this was last updated' : '';
 }
-setInterval(()=>{ if (!S.m || S.m.end) return; updateElapsed(); paintMetrics(S.m);
+setInterval(()=>{ document.querySelectorAll('#bdyn .bdur[data-t0]').forEach(sp=>{ sp.textContent = fmtDur(Date.now()-Number(sp.dataset.t0)); });
+  document.querySelectorAll('#bdyn .bcard[data-run] .eta').forEach(sp=>{ const e = etaOf(sp.closest('.bcard').dataset.run); if (e) sp.textContent = 'ETA '+etaText(e); }); // the countdown on the board cards
+  if (!S.m || S.m.end) return; updateElapsed(); paintMetrics(S.m);
   if (S.live && S.cursor===S.events.length && S.layout && S.topo[S.curRun]) S.topo[S.curRun].nodes.forEach(n=>{
     const nm=S.m.nodes[n.id], g=S.layout.nodeEls[n.id]; if (g && nm && nm.status==='running') renderCard(S.m,n,g); }); },250);
 
@@ -1491,7 +1529,7 @@ function paintPanel(){
       t?el('div',{class:'muted',text:'Tip: click a node’s dot to set a breakpoint.'}):null].filter(Boolean));
     return;
   }
-  ph.replaceChildren(el('h2',{text:s.node}), el('div',{class:'sub',text:[(S.topo[S.curRun]?.nodes.find(x=>x.id===s.node)||{}).kind, s.step!=null?'step '+s.step:'', v?v.status:'not run yet', v&&v.dur!=null?fmtDur(v.dur):'', v&&v.cost?fmtCost(v.cost):''].filter(Boolean).join(' · ')}));
+  ph.replaceChildren(...[el('h2',{text:s.node}), el('div',{class:'sub',text:[(S.topo[S.curRun]?.nodes.find(x=>x.id===s.node)||{}).kind, s.step!=null?'step '+s.step:'', v?v.status:'not run yet', v&&v.dur!=null?fmtDur(v.dur):'', v&&v.cost?fmtCost(v.cost):''].filter(Boolean).join(' · ')}), (S.cursor===S.events.length && slowOf(S.curRun).find(x=>x.node===s.node)) ? el('div',{class:'slowtag',text:(sl=>'slow: slower than '+Math.round(sl.pct*100)+'% of past runs ('+fmtLong(sl.ms)+')')(slowOf(S.curRun).find(x=>x.node===s.node))}) : null].filter(Boolean));
   const defs=[['config','Config'],['timeline','Timeline'],['state','State'],['diff','Diff'],['steps','Steps'+(n&&n.visits.length?` (${n.visits.length})`:'')]];
   if (nArts.length) defs.splice(1,0,['artifacts','Artifacts ('+nArts.length+')']);
   if (ags) defs.splice(2,0,['tools',toolsTabLabel(m,s)]);
@@ -1949,6 +1987,74 @@ $('runsel').onchange=e=>{ S.bsErr=''; S.bsConfirm=false; S.curRun=e.target.value
 const _paint=paint; paint=function(){ _paint();
   const rs=$('runsel'); if (S.runs.length>1){ rs.hidden=false; if (rs.options.length!==S.runs.length){ rs.replaceChildren(...S.runs.map((r,i)=>el('option',{value:r,text:'run '+(i+1)+' · '+r.slice(4,10)}))); } rs.value=S.curRun; } };
 
+// ---------------- ETA ----------------
+// The server reads it from finished runs of the same graph (median of what was left, calibrated by a backtest);
+// a run with no honest estimate gets none. Polled every 5s while something runs.
+function etaSpan(ms){ const s = Math.max(0,Math.round(ms/1000));
+  return s<90 ? (s<=20 ? s : Math.round(s/5)*5)+'s' : s<5400 ? Math.round(s/60)+'m' : Math.floor(s/3600)+'h '+String(Math.round(s%3600/60)).padStart(2,'0')+'m'; }
+const etaLive = () => !BOOT.readOnly && !S.stale; // a stale page shows no ETA at all
+function etaOf(run){ const e = etaLive() && S.eta && S.eta.runs && S.eta.runs[run]; if (!e || !e.state) return null;
+  if (e.state==='longer') return {state:'longer', all:!!e.slower_than_all, n:e.samples||0};
+  const rem = e.remaining_ms-(Date.now()-S.etaAt);
+  return {state:'eta', rem, band:e.band_ms, ratio:e.remaining_ms>0?e.band_ms/e.remaining_ms:1, n:e.samples, coef:e.coef}; }
+// A number counts down between polls. Once it runs out: "any moment now" for as long as the error band, then "taking longer than usual".
+function etaText(e){
+  if (e.state==='longer') return e.all ? 'slower than any past run' : 'taking longer than usual';
+  if (e.rem>=1000) { const b = e.ratio*e.rem; return '~'+etaSpan(e.rem)+(e.ratio>=1 ? ' (rough)' : b>=1000 ? ' ±'+etaSpan(b) : ''); }
+  return Math.max(0,-e.rem) <= Math.max(e.band, 2000) ? 'any moment now' : 'taking longer than usual'; }
+function slowOf(run){ const e = etaLive() && S.eta && S.eta.runs && S.eta.runs[run]; return (e && e.slow) || []; }
+function etaScoreText(){ const sc = S.eta && S.eta.score; return sc && sc.ok ? 'past 24h error ±'+etaSpan(sc.band_ms) : ''; }
+function etaGraph(){ return S.eta && S.eta.graphs && S.topo[S.curRun] && S.eta.graphs[S.topo[S.curRun].name]; }
+// The text under the ETA cell, readable without hover: what the number rests on and how far to trust it.
+function etaDetail(){ // plain words first, the method below
+  const g = etaGraph(), sc = S.eta && S.eta.score, e = etaOf(S.curRun), main = [], tech = [];
+  if (!S.eta || !g) return {main:['No estimate has been made yet.'], tech:[]};
+  if (!g.ok) main.push('Not enough history for an estimate: it needs at least 5 finished runs of this graph. This graph has '+g.runs+'.');
+  else {
+    if (e && e.state==='eta') main.push('Based on '+e.n+' past runs of this graph. Replayed on those runs, it was off by up to ±'+etaSpan(e.ratio*Math.max(e.rem,0))+' about 9 times in 10.');
+    else if (e && e.state==='longer') main.push(e.all ? 'This step has taken longer than any past run of it, so there is nothing to base a number on.' : 'This step has taken longer than almost all past runs of it, so a number would be a guess.');
+    else main.push('No number now: too few past runs agree on this point, or the run waits for a person.');
+    tech.push('How it is made: the median of what was left in past runs from this same point'+(e&&e.state==='eta'?', times '+e.coef.toFixed(2)+' (a correction learned by replaying each past run at 25, 50 and 75% of its length without its own data)':'')+'.');
+    tech.push('The ± is the 90th-percentile error of that replay, '+Math.round(100*g.band_rel)+'% of the estimate over '+g.runs+' runs. It had a number at '+Math.round(100*g.coverage)+'% of the replayed points.');
+  }
+  main.push(sc && sc.ok ? 'ETAs shown in the last 24h were off by up to ±'+etaSpan(sc.band_ms)+' about 9 times in 10 ('+sc.n+' checked).' : 'Not enough shown ETAs have been checked against a finished run yet to say how far off they were in the last 24h'+(sc?' ('+sc.n+' of 5).':'.'));
+  return {main, tech};
+}
+function etaCell(m){ // the metrics cell, always there on a live server, so nothing shifts when a number arrives or the run ends
+  const st = derivedStatus(m), sc = etaScoreText(), label = 'ETA'+(sc?' · '+sc:'');
+  if (m.end) return [label, '–', 'eta none', 'finished'];
+  if (S.cursor!==S.events.length || S.stale) return [label, '–', 'eta none', S.stale?'stale: no ETA':'looking at the past: no ETA'];
+  if (st==='waiting'||st==='paused') return [label, 'waiting for a person', 'eta none', 'waiting for a person'];
+  const e = etaOf(S.curRun);
+  if (e) return [label, etaText(e), e.state==='eta'?'eta':'eta none', etaText(e)];
+  const g = etaGraph(), why = !S.eta ? '…' : g && g.ok ? 'no estimate yet' : 'not enough history';
+  return [label, why, 'eta none', why];
+}
+let etaOpen = false;
+function paintEtaPop(){ const pop = $('etapop'), b = document.querySelector('#metrics .etab'); pop.hidden = !etaOpen || !b;
+  if (pop.hidden) { if (b) b.setAttribute('aria-expanded','false'); return; }
+  const d = etaDetail(); b.setAttribute('aria-expanded','true');
+  pop.replaceChildren(...d.main.map(t=>el('p',{text:t})), ...d.tech.map(t=>el('p',{class:'tech',text:t}))); placePop(b,pop); }
+function placePop(btn,pop){ const r = btn.getBoundingClientRect(); pop.style.top = (r.bottom+6)+'px'; pop.style.left = Math.max(16, Math.min(r.left, innerWidth-pop.offsetWidth-16))+'px'; }
+document.addEventListener('click', e => { if (etaOpen && !e.target.closest('#etapop,.etab')) { etaOpen = false; paintEtaPop(); } });
+document.addEventListener('keydown', e => { if (e.key==='Escape' && etaOpen) { etaOpen = false; paintEtaPop(); const b = document.querySelector('#metrics .etab'); if (b) b.focus(); } });
+function cardSlow(x){ if (x.m.end || BOOT.readOnly) return null; const sl = slowOf(x.run); return sl.length ? el('span',{class:'slowtag',text:'slow · '+sl.map(n=>n.node).join(', '),title:'slower than 9 in 10 past runs'}) : null; }
+function cardEta(x){ if (x.m.end || BOOT.readOnly || x.st==='waiting' || x.st==='paused') return null; const e = etaOf(x.run);
+  return e ? el('span',{class:'eta',text:'ETA '+etaText(e)}) : null; }
+function etaWanted(){ return !BOOT.readOnly && S.runs.some(r=>{ const m = boardModels()[r]; return m && !m.end; }); }
+function fetchEta(){
+  if (S.etaBusy || S.stale) return; S.etaBusy = true;
+  fetch(API('eta')).then(r=>r.ok?r.json():Promise.reject()).then(j=>{
+    const before = slowSig(); S.eta = j; S.etaAt = Date.now();
+    if (etaOpen) paintEtaPop();
+    if (slowSig()!==before) { paint(); } else { if (S.m) paintMetrics(S.m); }
+    if (S.board) { S.boardSig = ''; paintBoard(); }
+  }).catch(()=>{ S.eta = null; }).finally(()=>{ S.etaBusy = false; });
+}
+function slowSig(){ return slowOf(S.curRun).map(x=>x.node).join('|'); }
+setInterval(()=>{ if (etaWanted()) fetchEta(); }, 3000);
+setTimeout(()=>{ if (etaWanted()) fetchEta(); }, 800);
+
 // ---------------- need you ----------------
 // Runs only a person can move: an open question or review, a pause, a failure with nothing left to retry.
 function needYou(){
@@ -2024,7 +2130,7 @@ function paintSplit(){
   SPLIT_PARTS.forEach(([k,l],i)=>{ const v = sp ? sp[k+'_ms'] : 0, pct = tot ? Math.round(100*v/tot) : 0;
     tsEls.segs[i].style.width = tot ? (100*v/tot).toFixed(2)+'%' : '0';
     tsEls.items[i].textContent = l+' '+(sp ? fmtSpan(v)+' · '+pct+'%' : '–');
-    tsEls.items[i].classList.toggle('z', !v); });
+    tsEls.items[i].classList.toggle('z', !v); tsEls.items[i].style.order = v ? 0 : 1; }); // empty parts go last
   // each card says it to assistive tech too: the hover title alone reaches nobody on a keyboard
   document.querySelectorAll('#bdyn .bcard[data-run]').forEach(c=>{ const t = splitTitle(c.dataset.run); let r = c.querySelector('.sr');
     if (!t) { if (r) r.remove(); return; } if (!r) { r = el('span',{class:'sr'}); c.append(r); } if (r.textContent!==t) r.textContent = t; });
@@ -2088,18 +2194,19 @@ function openRun(run){
 function setBoard(on){
   S.board = on; $('board').hidden = !on; document.querySelector('main').classList.toggle('boardon', on); $('boardbtn').setAttribute('aria-pressed', on);
   S.boardSig = ''; paint();
-  if (on) { const c = $('board').querySelector('.bcard.cur') || $('board').querySelector('.bcard'); if (c) c.focus({preventScroll:false}); }
+  if (on) { const b = $('board'); b.scrollLeft = 0; b.scrollTop = 0; // open at the top left: the strip is the first thing
+    const c = b.querySelector('.bcard.cur') || b.querySelector('.bcard'); if (c) c.focus({preventScroll:true}); }
   else $('boardbtn').focus();
 }
 function boardCard(x, nodeOfId){
   const at = x.m.path[x.m.path.length-1];
   const where = x.m.end ? (x.st==='done'?'finished':x.st) : at ? 'at '+shortId(nodeOfId(at)||{id:at}) : 'starting';
-  const dur = x.m.t0!=null ? fmtDur(((x.m.tEnd||x.m.tLast||x.m.t0))-x.m.t0) : '';
+  const open = !x.m.end && !BOOT.readOnly && !S.stale, dur = x.m.t0!=null ? fmtDur(((x.m.tEnd||(open?Date.now():x.m.tLast)||x.m.t0))-x.m.t0) : ''; // an open run shows how long it has been going, not how long its last event took
   return el('button',{class:'bcard '+x.st+(x.run===S.curRun?' cur':''), type:'button', 'data-run':x.run, title:'open run '+x.run, onclick:()=>openRun(x.run)},
     el('div',{class:'bt'}, el('b',{text:clip(x.f.title||x.run,120)}), el('span',{class:'pill '+x.st, text:(BOOT.labels&&BOOT.labels[x.st])||x.st})),
     x.f.conf!=null ? el('div',{class:'bconf',title:'confidence from the run state'}, el('i',{},el('u',{style:'width:'+x.f.conf+'%'})), el('span',{text:x.f.conf+'%'})) : null,
     x.f.tags.length ? el('div',{class:'btags'}, x.f.tags.map(t=>el('span',{text:clip(t,24)}))) : null,
-    el('div',{class:'bmeta'}, el('span',{text:where}), dur?el('span',{text:dur,title:splitTitle(x.run)}):null, x.m.cost?el('span',{text:trimCost(x.m.cost)}):null, x.f.title?el('span',{text:x.run.slice(0,14)}):null),
+    el('div',{class:'bmeta'}, el('span',{text:where}), dur?el('span',{class:'bdur','data-t0':open?x.m.t0:null,text:dur,title:splitTitle(x.run)}):null, cardSlow(x), cardEta(x), x.m.cost?el('span',{text:trimCost(x.m.cost)}):null, x.f.title?el('span',{text:x.run.slice(0,14)}):null),
     x.m.end&&x.m.end.err ? el('div',{class:'bmeta'}, el('span',{class:'err',text:clip(x.m.end.err,140)})) : null);
 }
 const BORDER = {running:0, waiting:1, paused:1, failed:2, error:2, idle:3, done:4};
@@ -2138,6 +2245,14 @@ function paintBoard(){
       el('div',{class:'bnow', text: hub.length ? (busy?'Routing: ':'Next: ')+(hub[0].f.title||hub[0].run) : 'Waiting for requests'}),
       el('div',{class:'bmeta'}, el('span',{text:routed+' routed'}), hub.length?el('span',{text:hub.length+' in queue'}):null, waiting?el('span',{text:waiting+' waiting'}):null),
       hub.length ? el('div',{class:'bq'}, hub.slice(0,6).map(x=>boardCard(x,nodeOfId)), hub.length>6?el('div',{class:'bnone',text:'+'+(hub.length-6)+' more'}):null) : null);
+  } else if (hub.length){ // a graph with no router: its runs that are still going
+    sortCards(hub);
+    const waiting = hub.filter(x=>x.st==='waiting'||x.st==='paused').length, busy = hub.some(x=>x.st==='running');
+    hubEl = el('section',{class:'bhub bbox'+(busy?' live':'')+(L.cols.length?' haslanes':''),'aria-label':'runs in progress'},
+      el('div',{class:'bh'}, el('span',{class:'bico','aria-hidden':'true',text:'▶'}),
+        el('span',{class:'tt'}, el('b',{text:'In progress'}), el('small',{text:hub.length+' run'+(hub.length>1?'s':'')+(waiting?' · '+waiting+' waiting':'')})),
+        el('span',{class:'pill '+(busy?'running':'waiting'), text:busy?stLabel('running'):stLabel('waiting')})),
+      el('div',{class:'bq'}, hub.slice(0,6).map(x=>boardCard(x,nodeOfId)), hub.length>6?el('div',{class:'bnone',text:'+'+(hub.length-6)+' more'}):null));
   }
 
   const lanes = L.cols.map(c=>{

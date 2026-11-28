@@ -59,6 +59,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/split", s.handleSplit)
+	mux.HandleFunc("GET /api/eta", s.handleETA)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
 	mux.HandleFunc("GET /api/artifact/{seq}", s.handleArtifact)
 	mux.HandleFunc("GET /api/review/{seq}/{n}", s.handleReviewItem)
@@ -256,6 +257,31 @@ func (s *Server) handleSplit(w http.ResponseWriter, r *http.Request) {
 	if rep.Period == "" {
 		rep.Period = "all"
 	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, rep)
+}
+
+// handleETA answers how long the open runs have left, with the error band
+// measured on the finished runs of the same graph, and how far off the ETAs
+// shown in the last 24h were. A run with no estimate is simply absent. A
+// replay has no running run, so it only reports the calibration.
+func (s *Server) handleETA(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	evs := append([]Event(nil), s.events...)
+	s.mu.Unlock()
+	infos := runInfos(evs)
+	now := s.now()
+	s.etaMu.Lock()
+	defer s.etaMu.Unlock()
+	if s.readOnly { // nothing is running: drop the open runs, keep the history
+		for i := range infos {
+			if infos[i].End == 0 {
+				infos[i].End = infos[i].Start
+			}
+		}
+	}
+	rep, shown := buildETA(infos, s.etaCals, now)
+	s.etaShots, rep.Score = scoreShots(s.etaShots, infos, shown, now)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, rep)
 }

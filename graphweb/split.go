@@ -19,7 +19,8 @@ import (
 //	other    the rest: the engine between nodes, edges, startup
 //
 // When two parts overlap (a node waits for an answer while it is "running")
-// the one higher in this list wins: paused, waiting, failed, retries, working.
+// the one higher in this list wins: waiting, paused, failed, retries, working
+// (an interrupt is a person's wait even when its node ended as paused).
 // TotalMS is measured from event timestamps, so it can differ by a few
 // milliseconds from RunSummary.DurationMS, which the engine measured itself.
 type TimeSplit struct {
@@ -56,8 +57,8 @@ const (
 	clsWorking
 	clsRetries
 	clsFailed
-	clsWaiting
 	clsPaused
+	clsWaiting
 	nClasses
 )
 

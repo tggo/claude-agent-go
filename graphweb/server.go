@@ -217,6 +217,11 @@ type Server struct {
 
 	inboxes map[string]*inbox // by run id: the questions waiting for an answer
 
+	etaMu    sync.Mutex
+	etaShots []etaShot
+	etaCals  map[string]etaCache
+	now      func() time.Time // the clock, replaced in tests
+
 	babysitter BabysitterControl // nil: the panel has no buttons
 	seen       map[string]bool   // run ids that have events: babysitter actions are limited to them
 }
@@ -265,6 +270,8 @@ func newServer(token string, cfg config) *Server {
 		breakpoints: map[string]bool{},
 		release:     make(chan struct{}),
 		inboxes:     map[string]*inbox{},
+		etaCals:     map[string]etaCache{},
+		now:         time.Now,
 	}
 	for _, h := range cfg.allowedHosts {
 		s.hosts[normHost(h)] = true
