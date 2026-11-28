@@ -21,9 +21,9 @@
 //	set -a; . ./.env; set +a      # CAG_TEST_ANTHROPIC_API_KEY [+ _BASE_URL]
 //	go run ./examples/knowledge-transfer -trials 3
 //
-// -claude-dir ~/.claude runs the sandbox-knowledge case against your real
-// directory instead of the fixture (only CLAUDE.md, this project's memory and
-// skills are mounted, read-only; no credentials or settings).
+// For your own ~/.claude, mount transport.KnowledgeMounts(~/.claude, repo)
+// the same way and ask questions only your setup can answer; docs/sandboxes.md
+// shows such a run.
 package main
 
 import (
@@ -83,7 +83,6 @@ func main() {
 	model := flag.String("model", "haiku", "model")
 	image := flag.String("image", "claude-agent-go/agent:2.1.332", "agent image for the sandbox")
 	only := flag.String("only", "", "comma-separated configurations to run (default all)")
-	claudeDir := flag.String("claude-dir", "", "use this ~/.claude for the knowledge cases instead of the fixture")
 	flag.Parse()
 
 	key := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY")
@@ -117,9 +116,7 @@ func main() {
 				}
 				home := filepath.Join(filepath.Dir(ws), "home")
 				dir := filepath.Join(home, ".claude")
-				if *claudeDir != "" && strings.HasSuffix(cfg, "knowledge") {
-					dir = *claudeDir
-				} else if err := writeFixture(dir, ws, strings.HasSuffix(cfg, "knowledge")); err != nil {
+				if err := writeFixture(dir, ws, strings.HasSuffix(cfg, "knowledge")); err != nil {
 					log.Fatal(err)
 				}
 				ans, err := runOne(ctx, cfg, dir, home, ws, tk.prompt, *model, *image, key, base)
