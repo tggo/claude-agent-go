@@ -467,6 +467,11 @@ func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecl
 			if onEvent != nil {
 				onEvent(*ev)
 			}
+			if status, ok := ev.AuthFailure(); ok {
+				// The CLI would retry a rejected key for minutes; end the turn
+				// now. The session is unusable until the key is fixed: Close it.
+				return turn, &claudecli.AuthError{Status: status, SessionID: ev.SessionID}
+			}
 			if ev.IsResult() {
 				turn.Text = ev.Result
 				turn.SessionID = ev.SessionID

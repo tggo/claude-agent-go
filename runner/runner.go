@@ -400,6 +400,11 @@ scan:
 		if ev.IsResult() {
 			resultEvent = ev
 		}
+		if status, ok := ev.AuthFailure(); ok {
+			// The CLI would retry a rejected key for minutes; stop now.
+			abort(&claudecli.AuthError{Status: status, SessionID: sessionID})
+			break scan
+		}
 		if perr := r.pluginEvent(ctx, *ev); perr != nil {
 			abort(perr)
 			break scan
@@ -430,6 +435,9 @@ scan:
 		var lt *LineTooLongError
 		if errors.As(abortErr, &lt) {
 			lt.PartialText = text
+		}
+		if ae, ok := claudecli.IsAuthError(abortErr); ok {
+			ae.SessionID = sessionID
 		}
 		var pa *PluginAbortError
 		if errors.As(abortErr, &pa) {

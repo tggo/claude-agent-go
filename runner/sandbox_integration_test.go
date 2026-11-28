@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tggo/claude-agent-go/claudecli"
 	"github.com/tggo/claude-agent-go/transport"
 )
 
@@ -77,5 +78,39 @@ func TestIntegrationDockerSandboxClaude(t *testing.T) {
 	_ = p.Wait()
 	if strings.Contains(out.String(), key) {
 		t.Fatal("API key visible inside the agent container")
+	}
+}
+
+// TestIntegrationDockerSandboxBadKeyFailsFast: a rejected key ends the run at
+// the CLI's first 401 retry with an AuthError, not after minutes of backoff.
+func TestIntegrationDockerSandboxBadKeyFailsFast(t *testing.T) {
+	if os.Getenv("CAG_TEST_ANTHROPIC_API_KEY") == "" {
+		t.Skip("CAG_TEST_ANTHROPIC_API_KEY not set")
+	}
+	const image = "claude-agent-go/agent:2.1.332"
+	e := transport.Engine{}
+	ctx := context.Background()
+	if err := e.Ping(ctx); err != nil {
+		t.Skipf("docker: %v", err)
+	}
+	route := transport.AnthropicRoute("sk-wrong-key")
+	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
+		route.Upstream = u
+	}
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	sb := transport.DockerSandbox{
+		Sandbox: transport.Sandbox{Name: "cagtest-badkey", Image: image, Workspace: transport.Workspace{HostPath: ws},
+			Network: transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts}},
+		Engine: e, Routes: []transport.GatewayRoute{route}, GatewayImage: transport.DefaultGatewayImage,
+	}
+	t.Cleanup(func() { _ = sb.Down(context.Background()) })
+	r := New(WithTransport(sb), WithModel("haiku"), WithMaxTurns(1), WithTimeout(3*time.Minute), WithToolLockdown())
+	start := time.Now()
+	_, err := r.RunStream(ctx, Input{WorkDir: ws, Prompt: "hi"}, nil)
+	if ae, ok := claudecli.IsAuthError(err); !ok || ae.Status != 401 {
+		t.Fatalf("err = %v, want AuthError 401", err)
+	}
+	if d := time.Since(start); d > 30*time.Second {
+		t.Fatalf("took %s", d)
 	}
 }
