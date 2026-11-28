@@ -247,3 +247,34 @@ func TestServeMCP(t *testing.T) {
 }
 
 func b2s(b []byte) string { return string(b) }
+
+func TestForeignHostNeedsToken(t *testing.T) {
+	srv, err := Serve("h", Tool{Name: "n", Description: "d",
+		Handler: func(context.Context, json.RawMessage) (string, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+	do := func(token string) int {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL(), strings.NewReader(body))
+		req.Host = "host.docker.internal:1234" // a container's view, or a rebinding page's
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if c := do(""); c != http.StatusUnauthorized {
+		t.Errorf("foreign Host without token: %d", c)
+	}
+	if c := do(srv.Token()); c != http.StatusOK {
+		t.Errorf("foreign Host with token: %d", c)
+	}
+}

@@ -5,11 +5,16 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tggo/claude-agent-go/mcp"
+	"github.com/tggo/claude-agent-go/runner"
+	"github.com/tggo/claude-agent-go/transport"
 )
 
 // TestIntegrationDockerReachesToolsServer proves a container can reach the
@@ -48,4 +53,48 @@ func TestIntegrationDockerReachesToolsServer(t *testing.T) {
 		t.Fatalf("no HTTP response from the tools server (not reached?):\n%s", got)
 	}
 	t.Logf("container reached host tools server via host.docker.internal (got an HTTP response)")
+}
+
+// TestIntegrationAgentInContainerCallsTool: the documented recipe end to end.
+// A real claude in a DockerRun container calls an in-process tool through
+// ConfigForHost("host.docker.internal"). The reachability test above passes on
+// any HTTP reply, a 403 included; this one needs the tool's answer.
+func TestIntegrationAgentInContainerCallsTool(t *testing.T) {
+	key := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY")
+	if key == "" {
+		t.Skip("CAG_TEST_ANTHROPIC_API_KEY not set")
+	}
+	const image = "claude-agent-go/agent:2.1.332"
+	if exec.Command("docker", "image", "inspect", image).Run() != nil {
+		t.Skipf("image %s not built", image)
+	}
+	srv, err := Serve("facts", Tool{Name: "get_fact", Description: "Returns today's fact.",
+		Handler: func(context.Context, json.RawMessage) (string, error) { return "LILAC-17", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	name, cfg := srv.ConfigForHost("host.docker.internal")
+	js, err := mcp.ConfigJSON(map[string]mcp.ServerConfig{name: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// docker run -e NAME takes the value from this process's environment.
+	opts := append(DockerHostGateway(), "-e", "ANTHROPIC_API_KEY")
+	t.Setenv("ANTHROPIC_API_KEY", key)
+	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
+		opts = append(opts, "-e", "ANTHROPIC_BASE_URL")
+		t.Setenv("ANTHROPIC_BASE_URL", u)
+	}
+	tr := transport.DockerRun{Image: image, Options: opts}
+	r := runner.New(runner.WithTransport(tr), runner.WithModel("haiku"), runner.WithMaxTurns(4),
+		runner.WithTimeout(3*time.Minute), runner.WithToolLockdown(name))
+	res, err := r.RunJSON(context.Background(), runner.Input{WorkDir: "/tmp", MCPConfigPath: js,
+		Prompt: "Call the get_fact tool and reply with exactly its result and nothing else. If you have no such tool, reply NO-TOOL."})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(res.ResultText, "LILAC-17") {
+		t.Fatalf("tool not reached from the container: %q", res.ResultText)
+	}
 }

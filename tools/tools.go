@@ -117,7 +117,11 @@ func Serve(serverName string, tools ...Tool) (*Server, error) {
 func startServer(serverName string, mcpSrv *mcpsdk.Server) (*Server, error) {
 	handler := mcpsdk.NewStreamableHTTPHandler(
 		func(*http.Request) *mcpsdk.Server { return mcpSrv },
-		nil,
+		// The SDK's DNS-rebinding guard rejects any Host but localhost, which
+		// breaks the remote recipes (host.docker.internal, ssh tunnels). It is
+		// redundant here: every request must carry the random 256-bit bearer
+		// token (requireBearer), which a rebinding page cannot know.
+		&mcpsdk.StreamableHTTPOptions{DisableLocalhostProtection: true},
 	)
 
 	var raw [32]byte
