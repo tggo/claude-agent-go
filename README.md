@@ -671,7 +671,17 @@ r = runner.New(runner.WithTransport(transport.DockerRun{Image: "my-agent:latest"
 
 // on a remote host
 r = runner.New(runner.WithTransport(transport.SSH{Host: "user@server"}))
+
+// on a runserver (cmd/cag-runserver), over HTTP
+r = runner.New(runner.WithTransport(transport.Remote{URL: "http://127.0.0.1:8090", Secret: secret}))
 ```
+
+**Runserver.** `cmd/cag-runserver` (image: `runserver/Dockerfile`) serves runs
+over HTTP with a shared secret and a cap on concurrent runs. Stdin, stdout,
+the exit code and cancel all cross the wire, so `runner` and `client` work
+unchanged through `transport.Remote`. Build your own with
+`runserver.Handler(runserver.Config{Secret: s, Transport: sandbox})` to put
+every run in a sandbox whose network cannot reach the server's port.
 
 **Teardown.** `SSH`, `DockerExec` and `DockerRun` implement `transport.Terminator`:
 on cancel, timeout, plugin abort or `client.Close` the remote `claude` (and its

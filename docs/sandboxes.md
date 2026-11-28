@@ -117,6 +117,23 @@ sbx policy init balanced     # once per machine; deny-all also works
 docker build -f sandbox/Dockerfile.sbx -t claude-agent-go/agent-sbx:2.1.332 sandbox/
 ```
 
+## Driving sandboxes from another process
+
+`runserver.Handler` with a sandbox as its transport gives other programs a
+box per run over HTTP. The caller uses `transport.Remote`:
+
+```go
+h, _ := runserver.Handler(runserver.Config{Secret: secret, Transport: dockerSandbox, MaxConcurrent: 4})
+go http.ListenAndServe("127.0.0.1:8090", h)
+
+r := runner.New(runner.WithTransport(transport.Remote{URL: "http://127.0.0.1:8090", Secret: secret}))
+```
+
+The agent runs inside the sandbox and the server runs outside it, so the
+agent cannot reach the control port. An integration test checks this through
+`host.docker.internal`, the gateway and the bridge IP. The same test with an
+open network does reach the port, which shows the test catches a leak.
+
 ## Failing fast on a bad key
 
 A rejected key makes the CLI retry for minutes. `RunStream` and `client.Query`
