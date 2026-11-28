@@ -122,6 +122,24 @@ docker build -f sandbox/Dockerfile.sbx -t claude-agent-go/agent-sbx:2.1.332 sand
 `runserver.Handler` with a sandbox as its transport gives other programs a
 box per run over HTTP. The caller uses `transport.Remote`:
 
+```
+your app / service
+    │  transport.Remote{URL, Secret}   (HTTP, bearer secret)
+    ▼
+host: runserver.Handler             a process, not a container
+    │  Docker Engine API
+    ├─▶ gateway container           one per sandbox, long-lived:
+    │      allow-list egress + injects the key
+    └─▶ agent container (claude)    fresh per run, removed after
+           internal network, its only exit is the gateway;
+           cannot reach the runserver port
+```
+
+The server is not inside the gateway on purpose: to start boxes it needs
+Docker, and the gateway is the one thing the agent can talk to.
+`runserver/Dockerfile` is the simpler case: one container with the server
+and claude together, and no per-run isolation.
+
 ```go
 h, _ := runserver.Handler(runserver.Config{Secret: secret, Transport: dockerSandbox, MaxConcurrent: 4})
 go http.ListenAndServe("127.0.0.1:8090", h)

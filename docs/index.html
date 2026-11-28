@@ -528,6 +528,37 @@ r := runner.<span class="fn">New</span>(runner.<span class="fn">WithTransport</s
       <li><b>Proven on the real runtimes.</b> Each isolation claim is an integration test, and each test was also run with its protection removed to confirm that it fails. <a href="https://github.com/tggo/claude-agent-go/blob/main/docs/sandboxes.md">Which backend when &rarr;</a></li>
     </ul>
   </div>
+  <h3 style="margin:40px 0 6px">A box per run, driven over HTTP</h3>
+  <p class="sec-sub" style="margin:0 0 20px">Another program starts runs through <code>transport.Remote</code>. The run server sits on the host and starts a fresh agent container per run, behind the gateway. The server itself is not a container: it needs Docker, and nothing the agent can reach is allowed to have it.</p>
+<div class="code"><span class="cap">layout</span><pre><code><span class="cm">your app / service</span>
+    │  transport.Remote{URL, Secret}   <span class="cm">// HTTP, bearer secret</span>
+    ▼
+<b>host</b>: runserver.Handler            <span class="cm">// a process, not a container</span>
+    │  Docker Engine API
+    ├─▶ <b>gateway</b> container           <span class="cm">// one per sandbox, long-lived</span>
+    │      allow-list egress + injects the key
+    └─▶ <b>agent</b> container (claude)    <span class="cm">// fresh per run, removed after</span>
+           internal network: its only exit is the gateway
+           <span class="cm">✗ cannot reach the runserver port</span></code></pre></div>
+  <div class="split">
+<div class="code"><span class="cap">server.go</span><button class="copy" type="button" aria-label="Copy snippet">copy</button><pre><code>h, _ := runserver.<span class="fn">Handler</span>(runserver.Config{
+    Secret:        secret,
+    Transport:     sandbox, <span class="cm">// Docker/Apple/Sbx</span>
+    MaxConcurrent: <span class="kw">4</span>,
+})
+http.<span class="fn">ListenAndServe</span>(<span class="st">"127.0.0.1:8090"</span>, h)
+
+<span class="cm">// the caller, anywhere:</span>
+r := runner.<span class="fn">New</span>(runner.<span class="fn">WithTransport</span>(transport.Remote{
+    URL: <span class="st">"http://127.0.0.1:8090"</span>, Secret: secret,
+}))</code></pre></div>
+  <ul class="mini">
+    <li><b>Same API as local.</b> Stdin, stdout, the exit code and cancel cross the wire, so <code>runner</code> and interactive <code>client</code> sessions work unchanged.</li>
+    <li><b>Why not inside the gateway.</b> To start boxes the server needs Docker. The gateway is the one thing the agent can talk to, so giving it Docker would hand a compromised agent the host.</li>
+    <li><b>Proven.</b> An integration test probes the server port from inside the sandbox through <code>host.docker.internal</code>, the gateway and the bridge IP, and none of them reach it. With the network opened, the same probe does reach it.</li>
+    <li><b>Simpler case.</b> <code>runserver/Dockerfile</code> is one container with the server and claude together, and no per-run isolation.</li>
+  </ul>
+  </div>
 </section>
 
 <section id="testing">
