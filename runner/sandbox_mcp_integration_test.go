@@ -139,3 +139,71 @@ func TestIntegrationSandboxMCPThroughGateway(t *testing.T) {
 		t.Fatal("MCP token visible inside the sandbox")
 	}
 }
+
+// TestIntegrationSandboxRealMCP: a real remote HTTP MCP server with a static
+// bearer (CAG_TEST_MCP_URL / CAG_TEST_MCP_AUTH), through the gateway. It must
+// connect and announce its tools; with a wrong credential it must not.
+func TestIntegrationSandboxRealMCP(t *testing.T) {
+	key, mcpURL, mcpAuth := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY"), os.Getenv("CAG_TEST_MCP_URL"), os.Getenv("CAG_TEST_MCP_AUTH")
+	if key == "" || mcpURL == "" || mcpAuth == "" {
+		t.Skip("CAG_TEST_ANTHROPIC_API_KEY, CAG_TEST_MCP_URL and CAG_TEST_MCP_AUTH needed")
+	}
+	e := transport.Engine{}
+	ctx := context.Background()
+	if err := e.Ping(ctx); err != nil {
+		t.Skipf("docker: %v", err)
+	}
+	anth := transport.AnthropicRoute(key)
+	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
+		anth.Upstream = u
+	}
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	probe := func(auth string) (status string, tools []string) {
+		routes, cfg, err := transport.MCPRoutes(transport.MCPServer{Name: "real", URL: mcpURL, Value: auth})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb := transport.DockerSandbox{
+			Sandbox: transport.Sandbox{Name: "cagtest-realmcp", Image: "claude-agent-go/agent:2.1.332", Workspace: transport.Workspace{HostPath: ws},
+				Network: transport.Network{Mode: transport.NetAllow, Allow: transport.AnthropicHosts}},
+			Engine: e, Routes: append([]transport.GatewayRoute{anth}, routes...), GatewayImage: transport.DefaultGatewayImage,
+		}
+		defer sb.Down(context.Background())
+		_, err = New(WithTransport(sb), WithModel("haiku"), WithMaxTurns(1), WithTimeout(3*time.Minute), WithToolLockdown("real")).RunStream(ctx,
+			Input{WorkDir: ws, Prompt: "Reply OK.", MCPConfigPath: cfg},
+			func(ev claudecli.StreamEvent, _ int) {
+				if ev.Type != "system" || ev.Subtype != "init" {
+					return
+				}
+				var init struct {
+					MCP   []struct{ Name, Status string } `json:"mcp_servers"`
+					Tools []string                       `json:"tools"`
+				}
+				_ = json.Unmarshal(ev.Raw, &init)
+				for _, s := range init.MCP {
+					if s.Name == "real" {
+						status = s.Status
+					}
+				}
+				for _, tl := range init.Tools {
+					if strings.HasPrefix(tl, "mcp__real__") {
+						tools = append(tools, tl)
+					}
+				}
+			})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		return status, tools
+	}
+	status, tools := probe(mcpAuth)
+	t.Logf("real server: status=%s tools=%d (e.g. %v)", status, len(tools), tools[:min(3, len(tools))])
+	if status != "connected" || len(tools) == 0 {
+		t.Fatalf("real MCP server not usable through the gateway: %s %v", status, tools)
+	}
+	status, tools = probe("Bearer wrong-token")
+	t.Logf("wrong token: status=%s tools=%d", status, len(tools))
+	if status == "connected" || len(tools) != 0 {
+		t.Fatalf("connected with a wrong token: %s %v", status, tools)
+	}
+}
