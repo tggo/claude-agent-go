@@ -738,7 +738,9 @@ r := runner.New(runner.WithTransport(transport.DockerSandbox{
 | `SbxSandbox` | a microVM per sandbox (sbx) | sbx's own policy and proxy |
 
 Hardened by default: non-root user, read-only root, no capabilities, no
-network, CPU/memory/pids caps. Every claim is an integration test against
+network, CPU/memory/pids caps. `transport.KnowledgeMounts(~/.claude, repo)`
+carries your user CLAUDE.md, this project's memory and your skills in,
+read-only, so the agent knows what it knows locally. Every claim is an integration test against
 the real runtime. See [docs/sandboxes.md](docs/sandboxes.md) for the
 differences and when to pick which.
 
@@ -774,6 +776,7 @@ See [`examples/`](./examples). Run one with `go run ./examples/basic -prompt "Sa
 | `agents` | an inline subagent delegated to via Task |
 | `worktree`, `worktree-parallel`, `worktree-client`, `worktree-pr` | isolated worktrees: one run, N concurrent agents, an interactive session, a pushed branch and PR |
 | `transport` | the same agent locally, in a container, or on a remote host |
+| `knowledge-transfer` | an eval of how much of your `~/.claude` (CLAUDE.md, memory, skills) an agent keeps in a sandbox, bare vs with `KnowledgeMounts` |
 | `retry` | transient-failure retries with cost accumulation and a spend cap |
 | `fleet` | tasks across workers, one worktree each, a dependency DAG and a spend cap |
 | `pipeline` | a graph of real agents: plan, code, review/fix loop, docs; approval via a Go tool, pause for clarification, recordings, `cag trace`, an eval, `-web` |

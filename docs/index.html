@@ -524,6 +524,7 @@ r := runner.<span class="fn">New</span>(runner.<span class="fn">WithTransport</s
       <li><b>Apple container.</b> A VM per run on macOS 26+. The agent is pinned to a single route to the gateway, so it cannot reach the Mac's own services.</li>
       <li><b>sbx microVMs.</b> One VM per repo, reused. sbx's own policy and proxy enforce the allow-list and inject the key, and a looser global policy cannot widen the list.</li>
       <li><b>Hardened by default.</b> Non-root, read-only root, no capabilities, no network, CPU/memory/pids caps. Clone mode gives the agent a private git copy.</li>
+      <li><b>Your knowledge comes along.</b> <code>KnowledgeMounts</code> mounts your user CLAUDE.md, this project's memory and your skills read-only. In <code>examples/knowledge-transfer</code>, the bare sandbox solves 0/12 runs that need them and the mounted one 12/12, the same as local.</li>
       <li><b>Keys never enter.</b> The gateway (or the sbx proxy) adds the real key on the way out; the agent sees a placeholder. A rejected key fails fast with <code>AuthError</code>.</li>
       <li><b>Proven on the real runtimes.</b> Each isolation claim is an integration test, and each test was also run with its protection removed to confirm that it fails. <a href="https://github.com/tggo/claude-agent-go/blob/main/docs/sandboxes.md">Which backend when &rarr;</a></li>
     </ul>

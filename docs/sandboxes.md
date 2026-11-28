@@ -152,6 +152,52 @@ agent cannot reach the control port. An integration test checks this through
 `host.docker.internal`, the gateway and the bridge IP. The same test with an
 open network does reach the port, which shows the test catches a leak.
 
+## Carrying your knowledge in
+
+Locally the CLI reads layers from `~/.claude` that a sandbox, with an empty
+tmpfs `$HOME`, does not have. Only the project's own `CLAUDE.md` comes along
+with the workspace.
+
+| Layer | Where | Into the sandbox? |
+|---|---|---|
+| User instructions | `~/.claude/CLAUDE.md` | yes, read-only |
+| Auto memory of this project | `~/.claude/projects/<slug>/memory/` | yes, read-only. The slug is the workspace path with non-alphanumerics turned into `-`, and the sandbox binds the workspace at its host path, so the slug matches inside |
+| Skills, subagents, slash commands | `~/.claude/skills`, `agents`, `commands` | yes, read-only (all skills or the ones you name) |
+| Settings | `~/.claude/settings.json` | no: hooks run host scripts, and env and permissions are the sandbox's job |
+| MCP servers | `~/.claude.json`, `.mcp.json` | no: they reach host services; expose them through gateway routes instead |
+| Plugins | `~/.claude/plugins` | no: the manifest holds host paths |
+| Credentials, history | `.credentials.json`, `.claude.json`, `history.jsonl` | never |
+
+```go
+home, _ := os.UserHomeDir()
+mounts, err := transport.KnowledgeMounts(filepath.Join(home, ".claude"), repo) // or name skills: ..., "go-review"
+sb.Mounts = append(sb.Mounts, mounts...)
+```
+
+Symlinked skills are resolved before mounting, because a link would point
+at a path that does not exist inside the sandbox.
+
+**Measured** with `examples/knowledge-transfer`, which uses a fixture
+`~/.claude` with one fact per layer and deterministic checks. Haiku, 3 runs
+per cell, through the cerber proxy, 2026-11-28:
+
+| Task (layer) | local, bare | local, knowledge | sandbox, bare | sandbox + `KnowledgeMounts` |
+|---|---|---|---|---|
+| code name (CLAUDE.md) | 0/3 | 3/3 | 0/3 | 3/3 |
+| deploy port (memory) | 0/3 | 3/3 | 0/3 | 3/3 |
+| release notes (skill) | 0/3 | 3/3 | 0/3 | 3/3 |
+| write deploy.txt (all three) | 0/3 | 3/3 | 0/3 | 3/3 |
+
+With a real `~/.claude` and this repo as the workspace, the bare sandbox
+answered UNKNOWN to "what number did I ask you to remember", to "may you
+create a git branch on your own" and to "your Go review skill". With the
+mounts it answered `7`, `NO` (citing the user CLAUDE.md) and `go-review`.
+
+```sh
+set -a; . ./.env; set +a     # CAG_TEST_ANTHROPIC_API_KEY [+ CAG_TEST_ANTHROPIC_BASE_URL]
+go run ./examples/knowledge-transfer -trials 3
+```
+
 ## Failing fast on a bad key
 
 A rejected key makes the CLI retry for minutes. `RunStream` and `client.Query`
