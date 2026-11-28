@@ -261,7 +261,7 @@ func (d DockerSandbox) agentSpec(s Sandbox, args []string, opt CommandOpts, runI
 	if s.Workspace.Mode == WorkspaceClone {
 		// Private clone of the read-only host checkout; work leaves by push.
 		entry = []string{"sh", "-c",
-			`git clone -q "$0" "$1" && cd "$1" && shift 2 && exec "$@"`, CloneSource, workDir}
+			`git clone -q "$0" "$1" && cd "$1" && shift && exec "$@"`, CloneSource, workDir}
 		workDir = agentHome
 	}
 	return ContainerSpec{

@@ -226,3 +226,31 @@ func TestIntegrationSandboxStdinAndStop(t *testing.T) {
 		t.Fatalf("container left after Stop: %v %v", ids, err)
 	}
 }
+
+func TestIntegrationSandboxClone(t *testing.T) {
+	ws := realDir(t)
+	for _, c := range [][]string{{"init", "-q"}, {"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		if out, err := exec.Command("git", append([]string{"-C", ws}, c...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", c, err, out)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(ws, "f.txt"), []byte("x"), 0o644)
+	if out, err := exec.Command("sh", "-c", "cd "+ws+" && git add f.txt && git -c user.email=t@t -c user.name=t commit -qm f").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	d := testSandbox(t, ws)
+	d.Sandbox.Image = "alpine/git:2.47.2"
+	d.Sandbox.Workspace.Mode = WorkspaceClone
+	out, errOut, code := run(t, d, `echo pwd=$(pwd); cat f.txt; echo; echo y > g.txt && echo WROTE-CLONE`)
+	if code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
+	}
+	for _, want := range []string{"pwd=" + d.Sandbox.WorkDir(), "x", "WROTE-CLONE"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ws, "g.txt")); err == nil {
+		t.Error("clone-mode write reached the host checkout")
+	}
+}
