@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tggo/claude-agent-go/runner"
@@ -78,6 +79,25 @@ func main() {
 		log.Fatal("the agent made no commit; nothing to open a PR for")
 	}
 	fmt.Printf("new commits on %s:\n%s\n\n", branch, diff)
+
+	// Check before opening the PR, without touching the worktree: refuse on
+	// merge conflicts with the base, warn when the branch is behind it.
+	st, err := workspace.Status(ctx, wt, *base)
+	if err != nil {
+		log.Fatalf("status: %v", err)
+	}
+	switch {
+	case !st.MergeChecked:
+		fmt.Printf("warning: conflicts not checked: %s\n\n", st.MergeError)
+	case len(st.Conflicts) > 0:
+		log.Fatalf("branch conflicts with %s in: %s\nrefusing to open a PR", *base, strings.Join(st.Conflicts, ", "))
+	}
+	if st.Behind > 0 {
+		fmt.Printf("warning: %s is %d commit(s) behind %s\n\n", branch, st.Behind, *base)
+	}
+	if st.Uncommitted > 0 {
+		fmt.Printf("warning: %d uncommitted change(s) in the worktree will not be in the PR\n\n", st.Uncommitted)
+	}
 
 	pushCmd := fmt.Sprintf("git -C %s push -u origin %s", wt, branch)
 	prCmd := fmt.Sprintf("gh pr create --head %s --base %s --fill", branch, *base)

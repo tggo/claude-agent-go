@@ -276,6 +276,12 @@ wt, branch, _ := ws.CreateWorktree(ctx, repoDir, runID) // git worktree add -b t
 defer ws.RemoveWorktree(ctx, repoDir, wt)
 
 r.Run(ctx, runner.Input{WorkDir: wt, Prompt: "implement the change and commit it"})
+
+// Before opening a PR: how does the worktree relate to its upstream and to base?
+// Nothing is checked out; conflicts come from `git merge-tree --write-tree`.
+st, _ := workspace.Status(ctx, wt, "origin/main")
+// st.Unpushed (*int, nil without origin/<branch>), st.Uncommitted, st.Behind,
+// st.Conflicts ([]string paths), st.MergeChecked (false on git < 2.38, see st.MergeError)
 ```
 
 See [`examples/fleet`](./examples/fleet), [`examples/worktree`](./examples/worktree),
