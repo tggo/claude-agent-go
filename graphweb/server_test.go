@@ -145,12 +145,17 @@ func (c *sse) next(t *testing.T) (string, Event) {
 	var ev Event
 	go func() {
 		defer close(done)
+		named := false // a named event (the heartbeat) is not a journal event
 		for c.sc.Scan() {
 			l := c.sc.Text()
 			switch {
+			case strings.HasPrefix(l, "event: "):
+				named = true
+			case l == "":
+				named = false
 			case strings.HasPrefix(l, "id: "):
 				id = l[4:]
-			case strings.HasPrefix(l, "data: "):
+			case strings.HasPrefix(l, "data: ") && !named:
 				_ = json.Unmarshal([]byte(l[6:]), &ev)
 				return
 			}

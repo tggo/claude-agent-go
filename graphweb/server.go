@@ -149,6 +149,7 @@ type config struct {
 	label      func(string) string // WithStatusLabel
 	logHeight  int                 // WithLogHeight, px, 0 = default
 	logFolded  bool                // WithLogCollapsed
+	heartbeat  time.Duration       // WithHeartbeat, 0 = defaultHeartbeat
 	err        error               // first invalid option, reported by New
 }
 

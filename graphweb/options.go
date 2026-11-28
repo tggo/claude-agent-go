@@ -3,6 +3,7 @@ package graphweb
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // WithTheme sets token values (see tokenRoles in theme.go and the README: bg,
@@ -122,6 +123,30 @@ func WithLogHeight(px int) Option {
 // WithLogCollapsed starts the page with the event log folded; the "log"
 // button next to the scrubber opens it.
 func WithLogCollapsed() Option { return func(c *config) { c.logFolded = true } }
+
+// defaultHeartbeat is how often the event stream says it is alive.
+const defaultHeartbeat = 20 * time.Second
+
+// WithHeartbeat sets how often /api/events sends a heartbeat event while
+// nothing else is happening (default 20s). The page marks its view stale after
+// two and a half silent heartbeats, so a shorter one finds a dead server
+// sooner and costs a few bytes more. Values below 10ms are an error reported by New.
+func WithHeartbeat(d time.Duration) Option {
+	return func(c *config) {
+		if d < 10*time.Millisecond {
+			c.setErr(fmt.Errorf("graphweb: heartbeat %v: want at least 10ms", d))
+			return
+		}
+		c.heartbeat = d
+	}
+}
+
+func (c *config) heartbeatEvery() time.Duration {
+	if c.heartbeat > 0 {
+		return c.heartbeat
+	}
+	return defaultHeartbeat
+}
 
 // statusNames are the statuses the page can show in the pill.
 var statusNames = []string{"idle", "running", "waiting", "paused", "done", "failed", "error", "cancelled", "max_steps"}

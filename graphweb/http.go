@@ -58,6 +58,7 @@ func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("GET /api/split", s.handleSplit)
 	mux.HandleFunc("GET /api/topology", s.handleTopology)
 	mux.HandleFunc("GET /api/artifact/{seq}", s.handleArtifact)
 	mux.HandleFunc("GET /api/review/{seq}/{n}", s.handleReviewItem)
@@ -148,7 +149,7 @@ func (s *Server) post(h func(http.ResponseWriter, *http.Request)) http.HandlerFu
 
 func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	boot, _ := json.Marshal(map[string]any{"token": s.token, "readOnly": s.readOnly, "babysitter": s.babysitter != nil, "base": s.cfg.basePath,
-		"hidePill": s.cfg.hidePill, "labels": s.cfg.statusLabels(), "logHeight": s.cfg.logHeight, "logFolded": s.cfg.logFolded})
+		"hidePill": s.cfg.hidePill, "heartbeatMS": s.cfg.heartbeatEvery().Milliseconds(), "labels": s.cfg.statusLabels(), "logHeight": s.cfg.logHeight, "logFolded": s.cfg.logFolded})
 	page := bytes.Replace(indexHTML, []byte("/*GRAPHWEB_BOOT*/null"), boot, 1)
 	page = bytes.Replace(page, []byte("<!--GRAPHWEB_THEME-->"), []byte(s.cfg.themeBlock()), 1)
 	page = bytes.Replace(page, []byte("<!--GRAPHWEB_HOST_CSS-->"), []byte(s.cfg.hostCSS()), 1)
@@ -192,7 +193,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	fl.Flush()
 	bw := bufio.NewWriter(w)
-	beat := time.NewTicker(15 * time.Second)
+	beat := time.NewTicker(s.cfg.heartbeatEvery())
 	defer beat.Stop()
 	for {
 		s.mu.Lock()
@@ -207,7 +208,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(bw, "id: %d\ndata: %s\n\n", after, line)
 		}
 		if len(batch) == 0 {
-			bw.WriteString(": ok\n\n")
+			// a named event, not a comment: the page can hear it (a comment never reaches EventSource)
+			fmt.Fprintf(bw, "event: heartbeat\ndata: {\"ts\":%d}\n\n", time.Now().UnixMilli())
 		}
 		if bw.Flush() != nil {
 			return
@@ -223,6 +225,39 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// handleSplit answers where the time went: per run, and summed over the runs
+// that started within ?period= (all, a duration like 24h, or days like 7d;
+// default all). A replay measures the period back from its newest event, since
+// "now" means nothing for an old journal.
+func (s *Server) handleSplit(w http.ResponseWriter, r *http.Request) {
+	period := r.URL.Query().Get("period")
+	d, ok := parsePeriod(period)
+	if !ok {
+		http.Error(w, "bad period: want all, a duration like 24h, or days like 7d", http.StatusBadRequest)
+		return
+	}
+	s.mu.Lock()
+	evs := append([]Event(nil), s.events...)
+	s.mu.Unlock()
+	ref, now := time.Now(), time.Now()
+	if s.readOnly {
+		now = time.Time{}
+		ref = time.Time{}
+		for _, ev := range evs {
+			if ev.TS.After(ref) {
+				ref = ev.TS
+			}
+		}
+	}
+	rep := splitReportOf(evs, d, ref, now)
+	rep.Period = period
+	if rep.Period == "" {
+		rep.Period = "all"
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, rep)
 }
 
 func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {

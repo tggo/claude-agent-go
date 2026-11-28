@@ -38,6 +38,23 @@ header{display:flex;align-items:center;gap:18px;padding:8px 16px;border-bottom:1
 .spacer{flex:1}
 .btn{background:var(--raised);border:1px solid var(--line);border-radius:7px;padding:4px 12px;cursor:pointer;font-family:var(--mono);font-size:12.5px}
 .btn:hover{border-color:var(--accent)}
+/* freshness: a view that stopped hearing from the server is dimmed, not hidden */
+main,#metrics{transition:opacity .2s}
+html.stale main,html.stale #metrics,html.stale #status,html.stale #needbtn,html.stale header .stat:not(#mode),html.stale #path,html.stale #gname{opacity:.75;transition:opacity .2s}
+#mode{flex:none;white-space:nowrap;min-width:5.5ch;text-align:right}
+#mode.stale{color:var(--warn);font-weight:600}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* need you: the runs only a person can move */
+.needwrap{display:inline-flex}
+.need{background:none;cursor:pointer;color:var(--warn);border-color:var(--warn)}
+.need:hover,.need[aria-expanded="true"]{background:color-mix(in srgb,var(--warn) 12%,transparent)}
+.need:focus-visible,.needit:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.needpop{position:fixed;z-index:20;width:min(460px,calc(100vw - 32px));max-height:60vh;overflow:auto;background:var(--surface);border:1px solid var(--warn);border-radius:10px;padding:6px;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+.needit{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:2px;width:100%;padding:7px 9px;border-radius:7px;cursor:pointer}
+.needit:hover{background:var(--raised)}
+.needit .nt{display:flex;gap:8px;align-items:baseline}.needit b{font-size:13px;font-weight:500;overflow-wrap:anywhere;flex:1;min-width:0}
+.needit .nk{font-family:var(--mono);font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--warn);flex:none}.needit .nk.failed{color:var(--bad)}
+.needit .nw{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
 .btn.primary{border-color:var(--accent-strong);color:var(--accent)}
 .btn.warn{border-color:var(--warn);color:var(--warn)}
 .btn:disabled{opacity:.4;cursor:default}
@@ -323,6 +340,11 @@ main.boardon{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr
 .bcard{all:unset;box-sizing:border-box;display:flex;flex-direction:column;gap:5px;padding:9px 10px;border:1px solid var(--line);border-left:3px solid var(--line);border-radius:8px;background:var(--raised);cursor:pointer;min-width:0}
 .bcard:hover{border-color:var(--accent)}.bcard:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .bcard.running{border-left-color:var(--accent)}.bcard.waiting,.bcard.paused{border-left-color:var(--warn)}.bcard.done{border-left-color:var(--ok)}.bcard.failed,.bcard.error,.bcard.cancelled,.bcard.max_steps{border-left-color:var(--bad)}
+.tsplit{width:100%;max-width:960px;margin:0 auto 16px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:color-mix(in srgb,var(--surface) 55%,var(--bg));display:flex;flex-direction:column;gap:8px}
+.tsh{display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--muted)}.tsh b{color:var(--text);font-weight:500}.tsh select{padding:2px 8px;font-size:12px}
+.tbar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--line)}.tbar i{display:block;height:100%;background:var(--c);box-shadow:inset -1px 0 var(--bg)}
+.tleg{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 14px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}.tleg span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tleg span.z{opacity:.45}.tleg span::before{content:'';display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:var(--c)}
+.t-working{--c:var(--accent)}.t-waiting{--c:var(--warn)}.t-retries{--c:var(--info)}.t-failed{--c:var(--bad)}.t-paused{--c:var(--faint)}.t-other{--c:color-mix(in srgb,var(--muted) 35%,var(--bg))}
 .bcard.cur{box-shadow:0 0 0 1px var(--accent)}
 .bt{display:flex;gap:8px;align-items:flex-start}.bt b{font-size:13px;line-height:1.3;overflow-wrap:anywhere;flex:1;min-width:0}.bt .pill{font-size:10px;padding:0 6px;flex:none}
 .bmeta{display:flex;gap:10px;font-family:var(--mono);font-size:11px;color:var(--muted);flex-wrap:wrap}
@@ -334,7 +356,7 @@ main.boardon{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr
 #arrow path{fill:var(--edge)}#arrow-taken path{fill:var(--edge-taken)}#arrow-hot path{fill:var(--accent)}
 .node.start path,.node.end path{fill:var(--muted)}
 /* embedded in a host page: no brand, the host's frame sets the size */
-html[data-embed="1"] .brand,html[data-embed="1"] #mode,html[data-embed="1"] #path{display:none}
+html[data-embed="1"] .brand,html[data-embed="1"] #path,html[data-embed="1"] #mode:not(.stale){display:none}
 html[data-embed="1"] header{padding:5px 12px;gap:12px;background:transparent}
 html[data-embed="1"] .app{height:100%}
 </style>
@@ -348,11 +370,12 @@ html[data-embed="1"] .app{height:100%}
     <select id="runsel" class="btn" hidden aria-label="run"></select>
     <button id="boardbtn" class="btn" hidden aria-pressed="false" title="every run of this graph, by the workflow it was routed to (b)">board</button>
     <span id="status" class="pill">idle</span>
+    <span class="needwrap"><button id="needbtn" class="pill need" type="button" hidden aria-expanded="false" aria-haspopup="true" aria-controls="needpop"></button><div id="needpop" class="needpop" role="group" aria-label="runs that need a person" hidden></div></span>
     <span class="stat">cost <b id="cost">$0.0000</b></span>
     <span class="stat">elapsed <b id="elapsed">0.0s</b></span>
     <span id="path" class="path"></span>
     <span class="spacer"></span>
-    <span id="mode" class="stat"></span>
+    <span id="mode" class="stat" role="status" aria-live="polite"></span>
     <button id="galbtn" class="btn" hidden aria-pressed="true">gallery</button>
     <button id="pausebtn" class="btn warn" hidden>Pause before next</button>
     <button id="bsbtn" class="pill bs" hidden aria-pressed="false" title="the babysitter that looks after this run">babysitter</button>
@@ -380,7 +403,7 @@ html[data-embed="1"] .app{height:100%}
       <div id="empty" class="empty">waiting for a run…</div>
       <div id="bpb" class="overlay" hidden></div>
       <div id="ask" class="overlay" hidden></div>
-      <div id="board" role="region" aria-label="runs by workflow" hidden></div>
+      <div id="board" role="region" aria-label="runs by workflow" hidden><section class="tsplit" id="tsplit" aria-label="where the time went"></section><div id="bdyn"></div></div>
     </section>
     <aside>
       <div class="ph" id="ph"></div>
@@ -538,11 +561,32 @@ function flush(){
   if (BOOT.readOnly && initial) { S.follow=false; $('follow').checked=false; }
   paint();
 }
+// Freshness: the server sends a heartbeat event when it has nothing else to say, so silence means
+// something is wrong. Nothing heard for 2.5 heartbeats, or an EventSource error, marks the view stale.
+const BEAT = BOOT.heartbeatMS || 20000, STALE_AFTER = 2.5*BEAT;
+const F = {heard:Date.now(), err:false, stale:false};
+function fmtAgo(ms){ const s = Math.max(1,Math.round(ms/1000)); return s<60 ? s+'s' : s<3600 ? Math.floor(s/60)+'m'+(s%60?' '+s%60+'s':'') : Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m'; }
+function checkFresh(){
+  const age = Date.now()-F.heard, stale = F.err || age>STALE_AFTER, mode = $('mode');
+  F.stale = stale; S.stale = stale;
+  if (F.shown!==stale){ F.shown = stale; // text and class change only with the state, so a screen reader hears it once
+    document.documentElement.classList.toggle('stale', stale);
+    mode.classList.toggle('stale', stale);
+    mode.textContent = stale ? 'stale' : BOOT.readOnly ? 'replay, not live' : 'live'; }
+  mode.title = stale ? 'nothing from the server for '+fmtAgo(age)+', reconnecting'
+    : BOOT.readOnly ? 'a recorded run: nothing here is happening now' : 'the server was heard from '+fmtAgo(age)+' ago';
+  if (S.needOpen) placeNeed(); // the header may have wrapped differently since
+}
+function heard(){ F.heard = Date.now(); F.err = false; checkFresh(); }
+setInterval(checkFresh, Math.min(1000, BEAT/2));
 function connect(){
-  const es = new EventSource(API('events'));
-  es.onmessage = onMessage;
-  es.onerror = () => { $('mode').textContent = 'reconnecting…'; };
-  es.onopen = () => { $('mode').textContent = BOOT.readOnly ? 'replay (read-only)' : 'live'; };
+  // after a lost connection that the browser gave up on, ask only for what is missing
+  const es = new EventSource(API('events')+(S.lastSeq?'?from='+S.lastSeq:''));
+  es.onmessage = ev => { heard(); onMessage(ev); };
+  es.addEventListener('heartbeat', heard);
+  es.onerror = () => { F.err = true; checkFresh();
+    if (es.readyState===EventSource.CLOSED) { es.close(); setTimeout(connect, 3000); } }; // refused (not a dropped link): the browser will not retry
+  es.onopen = heard;
 }
 
 // ---------------- prefs ----------------
@@ -1242,7 +1286,7 @@ function paintMetrics(m){
 }
 function updateElapsed(){
   const m=S.m; if(!m||m.t0==null){ $('elapsed').textContent='0.0s'; return; }
-  const running = !m.end && S.cursor===S.events.length && S.live;
+  const running = !m.end && S.cursor===S.events.length && S.live && !S.stale;
   const t1 = m.end ? m.tEnd : running ? Date.now() : m.tLast;
   $('elapsed').textContent = ((t1-m.t0)/1000).toFixed(1)+'s';
 }
@@ -1905,6 +1949,87 @@ $('runsel').onchange=e=>{ S.bsErr=''; S.bsConfirm=false; S.curRun=e.target.value
 const _paint=paint; paint=function(){ _paint();
   const rs=$('runsel'); if (S.runs.length>1){ rs.hidden=false; if (rs.options.length!==S.runs.length){ rs.replaceChildren(...S.runs.map((r,i)=>el('option',{value:r,text:'run '+(i+1)+' · '+r.slice(4,10)}))); } rs.value=S.curRun; } };
 
+// ---------------- need you ----------------
+// Runs only a person can move: an open question or review, a pause, a failure with nothing left to retry.
+function needYou(){
+  const ms = boardModels(), out = [];
+  for (const run of S.runs){ const m = ms[run]; if (!m) continue;
+    const st = derivedStatus(m), title = cardFacts(m.state||m.initial).title || run; let kind, why;
+    if (st==='waiting' && m.pending){ kind = m.pending.items&&m.pending.items.length ? 'review' : 'question'; why = (m.pending.node?m.pending.node+': ':'')+clip(m.pending.question||'waiting for an answer',200); }
+    else if (st==='paused'){ kind = 'paused'; why = m.paused ? 'held before '+m.paused.node+' until continued' : 'paused until continued'; }
+    else if (st==='failed'){ kind = 'failed'; why = clip((m.end&&m.end.err)||'the run failed',200)+' (no retry left)'; }
+    else continue;
+    out.push({run, title:clip(title,120), kind, why}); }
+  return out;
+}
+let needSig = '';
+function paintNeed(){
+  const list = BOOT.readOnly ? [] : needYou(), sig = JSON.stringify(list)+S.needOpen; // a replay has nobody to act
+  if (sig===needSig) return; needSig = sig;
+  const btn = $('needbtn'), pop = $('needpop');
+  btn.hidden = !list.length;
+  if (!list.length) { S.needOpen = false; pop.hidden = true; btn.setAttribute('aria-expanded','false'); return; }
+  btn.textContent = 'need you · '+list.length;
+  btn.title = 'runs only a person can move: click for which and why';
+  pop.hidden = !S.needOpen; btn.setAttribute('aria-expanded', String(!!S.needOpen));
+  pop.replaceChildren(...list.map(x=>el('button',{class:'needit',type:'button',onclick:()=>{ S.needOpen=false; openRun(x.run); paintNeed(); $('needbtn').focus(); }},
+    el('span',{class:'nt'}, el('b',{text:x.title}), el('span',{class:'nk '+x.kind,text:x.kind})), el('span',{class:'nw',text:x.why}))));
+  if (S.needOpen) placeNeed();
+}
+function placeNeed(){ const r = $('needbtn').getBoundingClientRect(), pop = $('needpop');
+  pop.style.top = (r.bottom+6)+'px'; pop.style.left = Math.max(16, Math.min(r.left, innerWidth-pop.offsetWidth-16))+'px'; }
+$('needbtn').onclick = e => { e.stopPropagation(); S.needOpen = !S.needOpen; paintNeed(); if (S.needOpen) { placeNeed(); const f = $('needpop').querySelector('.needit'); if (f) f.focus(); } };
+document.addEventListener('click', e => { if (S.needOpen && !e.target.closest('.needwrap')) { S.needOpen = false; paintNeed(); } });
+document.addEventListener('keydown', e => { if (e.key==='Escape' && S.needOpen) { S.needOpen = false; paintNeed(); $('needbtn').focus(); } });
+addEventListener('resize', () => { if (S.needOpen) placeNeed(); });
+// Tab out closes it. Only a focusout that lands on another element counts: Safari and macOS Firefox give a
+// clicked button no focus (relatedTarget is null), and closing then would eat the click on the next item.
+$('needpop').parentNode.addEventListener('focusout', e => { if (S.needOpen && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) { S.needOpen = false; paintNeed(); } });
+
+// ---------------- where the time went ----------------
+const SPLIT_PARTS = [['working','working'],['waiting','waiting for a person'],['retries','retries'],['failed','failed'],['paused','paused'],['other','other']];
+const SPLIT_PERIODS = [['all','all time'],['1h','last hour'],['24h','last 24h'],['7d','last 7 days']];
+function fmtSpan(ms){ const s = Math.round(ms/1000); return s<60 ? s+'s' : s<3600 ? Math.floor(s/60)+'m '+(s%60)+'s' : Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m'; }
+function splitLine(sp){ return SPLIT_PARTS.filter(([k])=>sp[k+'_ms']>0).map(([k,l])=>l+' '+fmtSpan(sp[k+'_ms'])).join(' · ') || 'no time measured'; }
+function splitTitle(run){ const sp = S.split && S.split.by_run && S.split.by_run[run]; return sp ? 'where the time went: '+splitLine(sp) : ''; }
+// The strip is built once and updated in place. It refetches when the journal grew, at most every 3s,
+// or at once when the period changes; the old numbers are never shown under a new period.
+function maybeSplit(force){
+  if (S.splitTimer) { clearTimeout(S.splitTimer); S.splitTimer = null; }
+  const wait = 3000-(Date.now()-(S.splitAt||0));
+  if (!force && S.events.length===S.splitLen) return;
+  if (!force && wait>0) { S.splitTimer = setTimeout(()=>maybeSplit(false), wait); return; }
+  if (S.splitBusy) { S.splitAgain = true; return; }
+  S.splitBusy = true; S.splitAt = Date.now(); S.splitLen = S.events.length; const per = S.splitPer||'all';
+  fetch(API('split')+'?period='+encodeURIComponent(per)).then(r=>r.ok?r.json():Promise.reject(new Error('HTTP '+r.status)))
+    .then(j=>{ S.split = Object.assign({per}, j); S.splitErr = null; })
+    .catch(e=>{ S.splitErr = per; })
+    .finally(()=>{ S.splitBusy = false; paintSplit(); if (S.splitAgain) { S.splitAgain = false; maybeSplit(true); } });
+}
+let tsEls = null;
+function buildSplit(){
+  const sel = el('select',{class:'btn','aria-label':'period',onchange:e=>{ S.splitPer = e.target.value; S.splitErr = null; paintSplit(); maybeSplit(true); }},
+    SPLIT_PERIODS.map(([v,l])=>el('option',{value:v,text:l})));
+  tsEls = {sel, sum:el('span',{text:'loading…'}), bar:el('div',{class:'tbar',role:'img'}), leg:el('div',{class:'tleg'}),
+    segs:SPLIT_PARTS.map(([k])=>el('i',{class:'t-'+k})), items:SPLIT_PARTS.map(([k])=>el('span',{class:'t-'+k+' z'}))};
+  tsEls.bar.append(...tsEls.segs); tsEls.leg.append(...tsEls.items);
+  $('tsplit').append(el('div',{class:'tsh'}, el('b',{text:'Where the time went'}), tsEls.sum, el('span',{class:'spacer'}), sel), tsEls.bar, tsEls.leg);
+}
+function paintSplit(){
+  if (!tsEls) buildSplit();
+  const per = S.splitPer||'all', fresh = S.split && S.split.per===per, sp = fresh && S.split.total, tot = sp ? sp.total_ms : 0;
+  tsEls.sel.value = per;
+  tsEls.sum.textContent = S.splitErr===per ? 'could not load the time split' : !fresh ? 'loading…' : S.split.runs+' run'+(S.split.runs===1?'':'s')+' · '+fmtSpan(tot);
+  tsEls.bar.setAttribute('aria-label', sp ? splitLine(sp) : '');
+  SPLIT_PARTS.forEach(([k,l],i)=>{ const v = sp ? sp[k+'_ms'] : 0, pct = tot ? Math.round(100*v/tot) : 0;
+    tsEls.segs[i].style.width = tot ? (100*v/tot).toFixed(2)+'%' : '0';
+    tsEls.items[i].textContent = l+' '+(sp ? fmtSpan(v)+' · '+pct+'%' : '–');
+    tsEls.items[i].classList.toggle('z', !v); });
+  // each card says it to assistive tech too: the hover title alone reaches nobody on a keyboard
+  document.querySelectorAll('#bdyn .bcard[data-run]').forEach(c=>{ const t = splitTitle(c.dataset.run); let r = c.querySelector('.sr');
+    if (!t) { if (r) r.remove(); return; } if (!r) { r = el('span',{class:'sr'}); c.append(r); } if (r.textContent!==t) r.textContent = t; });
+}
+
 // ---------------- board ----------------
 // A node of a subgraph is "group/node": inside its group's box the prefix is noise.
 function shortId(n){ return (n&&n.group&&n.id.startsWith(n.group+'/')) ? n.id.slice(n.group.length+1) : (n?n.id:''); }
@@ -1974,7 +2099,7 @@ function boardCard(x, nodeOfId){
     el('div',{class:'bt'}, el('b',{text:clip(x.f.title||x.run,120)}), el('span',{class:'pill '+x.st, text:(BOOT.labels&&BOOT.labels[x.st])||x.st})),
     x.f.conf!=null ? el('div',{class:'bconf',title:'confidence from the run state'}, el('i',{},el('u',{style:'width:'+x.f.conf+'%'})), el('span',{text:x.f.conf+'%'})) : null,
     x.f.tags.length ? el('div',{class:'btags'}, x.f.tags.map(t=>el('span',{text:clip(t,24)}))) : null,
-    el('div',{class:'bmeta'}, el('span',{text:where}), dur?el('span',{text:dur}):null, x.m.cost?el('span',{text:trimCost(x.m.cost)}):null, x.f.title?el('span',{text:x.run.slice(0,14)}):null),
+    el('div',{class:'bmeta'}, el('span',{text:where}), dur?el('span',{text:dur,title:splitTitle(x.run)}):null, x.m.cost?el('span',{text:trimCost(x.m.cost)}):null, x.f.title?el('span',{text:x.run.slice(0,14)}):null),
     x.m.end&&x.m.end.err ? el('div',{class:'bmeta'}, el('span',{class:'err',text:clip(x.m.end.err,140)})) : null);
 }
 const BORDER = {running:0, waiting:1, paused:1, failed:2, error:2, idle:3, done:4};
@@ -2037,9 +2162,10 @@ function paintBoard(){
         el('div',{class:'bqh'}, el('span',{text:'Tasks'}), el('span',{class:'n',text:String(c.cards.length)})),
         c.cards.length ? c.cards.map(x=>boardCard(x,nodeOfId)) : el('div',{class:'bnone',text:'No tasks yet'})));
   });
+  maybeSplit(false);
   const wrap = el('div',{class:'bwrap'}, hubEl, el('div',{class:'blanes'+(hubEl?' wired':'')}, lanes));
   const b = $('board'), sc = b.scrollTop, sl = b.scrollLeft, fid = document.activeElement && b.contains(document.activeElement) ? document.activeElement.dataset.run : null;
-  b.replaceChildren(wrap); b.scrollTop = sc; b.scrollLeft = sl;
+  $('bdyn').replaceChildren(wrap); b.scrollTop = sc; b.scrollLeft = sl; paintSplit();
   if (fid) { const f = b.querySelector('.bcard[data-run="'+CSS.escape(fid)+'"]') || b.querySelector('.bcard'); if (f) f.focus({preventScroll:true}); }
 }
 $('boardbtn').onclick = ()=>setBoard(!S.board);
@@ -2060,11 +2186,11 @@ document.addEventListener('keydown',e=>{
     if (next) next.focus();
   }
 });
-const _paint2=paint; paint=function(){ _paint2(); paintBoard(); };
+const _paint2=paint; paint=function(){ _paint2(); paintBoard(); paintNeed(); };
 
 // ---------------- boot ----------------
 if (!BOOT.readOnly) fetch(API('breakpoints')).then(r=>r.json()).then(j=>{ S.bps=new Set(j.nodes||[]); paint(); }).catch(()=>{});
-$('mode').textContent = BOOT.readOnly ? 'replay (read-only)' : 'live';
+checkFresh();
 connect();
 </script>
 </body>

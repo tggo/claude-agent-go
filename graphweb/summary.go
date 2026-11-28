@@ -36,6 +36,7 @@ type RunSummary struct {
 	CostUSD    float64       `json:"cost_usd"`
 	Tokens     int64         `json:"tokens,omitempty"` // input + output + cache, from the agents' result events; 0 when unknown
 	Error      string        `json:"error,omitempty"`
+	Split      TimeSplit     `json:"split"` // where the time went; the parts add up to Split.TotalMS
 	Nodes      []NodeSummary `json:"nodes"`
 }
 
@@ -201,6 +202,13 @@ func summarizeEvents(all []Event) RunSummary {
 		}
 		sum.Run = run
 	}
+	var runEvs []Event
+	for _, ev := range all {
+		if ev.Run == run {
+			runEvs = append(runEvs, ev)
+		}
+	}
+	sum.Split = splitRun(runEvs, time.Time{})
 	var cost float64
 	for _, n := range sum.Nodes {
 		cost += n.CostUSD
