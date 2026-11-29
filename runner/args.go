@@ -79,6 +79,12 @@ func (r *Runner) buildArgs(in Input, mode outputMode) []string {
 	for _, tool := range r.cfg.AllowedTools {
 		args = append(args, flagAllowedTools, tool)
 	}
+	if r.cfg.Minimal {
+		args = append(args, "--bare", "--exclude-dynamic-system-prompt-sections")
+		if r.cfg.LockdownServers == nil {
+			args = append(args, "--strict-mcp-config")
+		}
+	}
 	if r.cfg.LockdownServers != nil {
 		args = append(args, "--tools", "", "--strict-mcp-config")
 		for _, srv := range r.cfg.LockdownServers {

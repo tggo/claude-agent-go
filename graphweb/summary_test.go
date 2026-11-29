@@ -172,3 +172,42 @@ func TestSummarizeWaitingOnInterrupt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, StatusRunning, sum.Status)
 }
+
+func TestResultUsageAndCacheMiss(t *testing.T) {
+	u, ok := resultUsage(json.RawMessage(`{"type":"result","usage":{"input_tokens":2,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":38000}}`))
+	require.True(t, ok)
+	assert.EqualValues(t, 38107, u.total())
+	assert.True(t, cacheMiss(u.CacheRead, u.CacheWrite))
+	assert.False(t, cacheMiss(1731, 0), "a cache hit")
+	assert.False(t, cacheMiss(0, 1500), "a small prefix is not worth flagging")
+	_, ok = resultUsage(json.RawMessage(`{"type":"assistant","usage":{"input_tokens":2}}`))
+	assert.False(t, ok)
+	_, ok = resultUsage(json.RawMessage(`{"type":"result"}`))
+	assert.False(t, ok)
+	_, ok = resultUsage(nil)
+	assert.False(t, ok)
+}
+
+// Per node cache read/write add up into the run, and a node whose prompt
+// was written rather than read is flagged.
+func TestSummarizeCache(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "j.jsonl")
+	lines := []string{
+		`{"type":"graph_start","v":1,"run":"r","graph":"g","ts":"2026-11-29T10:00:00Z"}`,
+		`{"type":"node_start","v":1,"run":"r","node":"a","step":1,"ts":"2026-11-29T10:00:01Z"}`,
+		`{"type":"agent_event","v":1,"run":"r","node":"a","step":1,"ts":"2026-11-29T10:00:02Z","stream":{"type":"result","usage":{"input_tokens":2,"output_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":38000}}}`,
+		`{"type":"node_end","v":1,"run":"r","node":"a","step":1,"ts":"2026-11-29T10:00:03Z"}`,
+		`{"type":"node_start","v":1,"run":"r","node":"b","step":2,"ts":"2026-11-29T10:00:04Z"}`,
+		`{"type":"agent_event","v":1,"run":"r","node":"b","step":2,"ts":"2026-11-29T10:00:05Z","stream":{"type":"result","usage":{"input_tokens":2,"output_tokens":3,"cache_read_input_tokens":1731,"cache_creation_input_tokens":0}}}`,
+		`{"type":"node_end","v":1,"run":"r","node":"b","step":2,"ts":"2026-11-29T10:00:06Z"}`,
+	}
+	require.NoError(t, os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644))
+	sum, err := Summarize(p)
+	require.NoError(t, err)
+	require.Len(t, sum.Nodes, 2)
+	assert.True(t, sum.Nodes[0].CacheMiss)
+	assert.False(t, sum.Nodes[1].CacheMiss)
+	assert.EqualValues(t, 1731, sum.CacheRead)
+	assert.EqualValues(t, 38000, sum.CacheWrite)
+}

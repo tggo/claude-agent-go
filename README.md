@@ -131,6 +131,30 @@ res, err := r.RunJSONWithRetry(ctx, in, runner.RetryPolicy{
 // res.Attempts, res.TotalCostUSD (cumulative across all attempts)
 ```
 
+Every `claude -p` is a new session, and its first request carries everything
+your `~/.claude` has: tools, MCP servers, plugins, hooks, skills. On CLI
+2.1.332 that is ~38k tokens for "say ok", and some of it varies between
+launches, so the prompt cache misses every time. `WithMinimal()` passes
+`--bare --strict-mcp-config --exclude-dynamic-system-prompt-sections`. The
+prefix drops to ~1.8k tokens and stays identical across launches, so the next
+run within the cache's 5 minutes reads it from the cache, also from another
+process or another workspace:
+
+| `claude -p "say ok"`, haiku | prefix | 2nd launch | cost |
+|---|---|---|---|
+| default | 38 487 | written again | $0.0048 |
+| `WithMinimal()` | 1 789 | read from cache | $0.00002 |
+
+```go
+r := runner.New(runner.WithMinimal(), runner.WithEnv("ANTHROPIC_API_KEY="+key))
+```
+
+It changes what the agent has: only Bash, Edit and Read, no CLAUDE.md, auto
+memory, hooks, plugins or MCP unless you pass them (`Input.AddDirs`,
+`SystemPrompt`, `MCPConfigPath`, `--tools` in `ExtraArgs`), and auth only by
+`ANTHROPIC_API_KEY` (no OAuth login). graphweb shows the cache hit rate per
+node and flags a `cache miss`, so you can see where the prefix changes.
+
 ### Client: interactive sessions
 
 ```go

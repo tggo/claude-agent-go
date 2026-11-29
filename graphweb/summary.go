@@ -34,7 +34,9 @@ type RunSummary struct {
 	LastEvent  time.Time     `json:"last_event,omitzero"`
 	DurationMS int64         `json:"duration_ms"` // start to end; start to last event while the run is open
 	CostUSD    float64       `json:"cost_usd"`
-	Tokens     int64         `json:"tokens,omitempty"` // input + output + cache, from the agents' result events; 0 when unknown
+	Tokens     int64         `json:"tokens,omitempty"`             // input + output + cache, from the agents' result events; 0 when unknown
+	CacheRead  int64         `json:"cache_read_tokens,omitempty"`  // prompt tokens served from the prompt cache
+	CacheWrite int64         `json:"cache_write_tokens,omitempty"` // prompt tokens sent at full price and stored in the cache
 	Error      string        `json:"error,omitempty"`
 	Split      TimeSplit     `json:"split"` // where the time went; the parts add up to Split.TotalMS
 	Nodes      []NodeSummary `json:"nodes"`
@@ -49,8 +51,14 @@ type NodeSummary struct {
 	DurationMS int64   `json:"duration_ms"`
 	CostUSD    float64 `json:"cost_usd"`
 	Tokens     int64   `json:"tokens,omitempty"`
-	Attempts   int     `json:"attempts"`
-	Error      string  `json:"error,omitempty"`
+	CacheRead  int64   `json:"cache_read_tokens,omitempty"`
+	CacheWrite int64   `json:"cache_write_tokens,omitempty"`
+	// CacheMiss: most of the prompt was written to the prompt cache rather
+	// than read from it (at least 2000 tokens written, more than read). The
+	// prefix differed from the last run's, or the cache had expired.
+	CacheMiss bool   `json:"cache_miss,omitempty"`
+	Attempts  int    `json:"attempts"`
+	Error     string `json:"error,omitempty"`
 }
 
 // Summarize reads a journal (a JSONL file written by WithJournal, or a
@@ -178,8 +186,11 @@ func summarizeEvents(all []Event) RunSummary {
 		case TypeResume:
 			open = ""
 		case TypeAgentEvent:
-			if t := resultTokens(ev.Stream); t > 0 {
-				get(ev.Node).Tokens += t
+			if u, ok := resultUsage(ev.Stream); ok {
+				n := get(ev.Node)
+				n.Tokens += u.total()
+				n.CacheRead += u.CacheRead
+				n.CacheWrite += u.CacheWrite
 			}
 		case TypeGraphEnd:
 			ended = true
@@ -210,9 +221,13 @@ func summarizeEvents(all []Event) RunSummary {
 	}
 	sum.Split = splitRun(runEvs, time.Time{})
 	var cost float64
-	for _, n := range sum.Nodes {
+	for i := range sum.Nodes {
+		n := &sum.Nodes[i]
 		cost += n.CostUSD
 		sum.Tokens += n.Tokens
+		sum.CacheRead += n.CacheRead
+		sum.CacheWrite += n.CacheWrite
+		n.CacheMiss = cacheMiss(n.CacheRead, n.CacheWrite)
 	}
 	if !ended {
 		sum.CostUSD = cost
@@ -235,18 +250,27 @@ func summarizeEvents(all []Event) RunSummary {
 	return sum
 }
 
-// resultTokens reads the run totals of an agent's final "result" stream event.
-func resultTokens(stream json.RawMessage) int64 {
+// usage is the run totals of an agent's final "result" stream event.
+type usage struct{ Input, Output, CacheRead, CacheWrite int64 }
+
+func (u usage) total() int64 { return u.Input + u.Output + u.CacheRead + u.CacheWrite }
+
+// cacheMiss matches the page's rule: a sizeable prompt written to the cache
+// and less of it read back.
+func cacheMiss(read, write int64) bool { return write >= 2000 && write > read }
+
+// resultUsage reads the usage of an agent's final "result" stream event.
+func resultUsage(stream json.RawMessage) (usage, bool) {
 	if len(stream) == 0 || !bytes.Contains(stream, []byte(`"result"`)) {
-		return 0
+		return usage{}, false
 	}
 	var raw struct {
 		Type  string           `json:"type"`
 		Usage map[string]int64 `json:"usage"`
 	}
-	if json.Unmarshal(stream, &raw) != nil || raw.Type != "result" {
-		return 0
+	if json.Unmarshal(stream, &raw) != nil || raw.Type != "result" || raw.Usage == nil {
+		return usage{}, false
 	}
 	u := raw.Usage
-	return u["input_tokens"] + u["output_tokens"] + u["cache_read_input_tokens"] + u["cache_creation_input_tokens"]
+	return usage{u["input_tokens"], u["output_tokens"], u["cache_read_input_tokens"], u["cache_creation_input_tokens"]}, true
 }

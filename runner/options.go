@@ -56,6 +56,12 @@ type Config struct {
 	// minutes). 0 makes every API error final at once. See WithAPIRetries.
 	APIRetries *int
 
+	// Minimal sends the least the CLI allows: --bare (no hooks, plugins,
+	// LSP, auto memory or CLAUDE.md discovery; only the Bash, Edit and Read
+	// tools; auth strictly by ANTHROPIC_API_KEY), --strict-mcp-config and
+	// --exclude-dynamic-system-prompt-sections. See WithMinimal.
+	Minimal bool
+
 	// SkipPermissions controls the --dangerously-skip-permissions flag.
 	// Defaults to true (required for headless runs). Set a pointer to false
 	// via WithSkipPermissions to disable.
@@ -144,6 +150,22 @@ func WithAllowedTools(tools ...string) Option {
 func WithAPIRetries(n int) Option {
 	return func(c *Config) { c.APIRetries = &n }
 }
+
+// WithMinimal makes each invocation as small and cache-friendly as the CLI
+// allows. A plain `claude -p` sends everything a local ~/.claude has (tools,
+// MCP servers, plugins, hooks, skills: ~38k tokens on CLI 2.1.332), and some
+// of it varies between launches, so the prompt cache misses every time. With
+// WithMinimal the prefix is ~1.8k tokens and identical across launches with
+// the same options, so the next run within the cache TTL reads it from the
+// cache, also from another process or another workspace (cwd, git status
+// and memory paths move out of the system prompt into the first message).
+//
+// It changes what the agent has, not only what it costs: only Bash, Edit and
+// Read (add more with WithAllowedTools or Input.ExtraArgs "--tools"), no
+// CLAUDE.md or memory unless given (Input.AddDirs, Input.SystemPrompt), no
+// MCP unless Input.MCPConfigPath, and the CLI authenticates only with
+// ANTHROPIC_API_KEY (OAuth and the keychain are not read).
+func WithMinimal() Option { return func(c *Config) { c.Minimal = true } }
 
 // WithToolLockdown limits the agent to the tools of the named MCP servers:
 // every built-in tool (Bash, Read, Write, Edit, WebFetch, …) is removed from

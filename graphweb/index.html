@@ -212,6 +212,7 @@ footer{border-top:1px solid var(--line);background:var(--surface)}
 .slowtag{color:var(--warn);font-family:var(--mono);font-size:11.5px}
 .metrics .mv{font-family:var(--mono);font-size:15px;font-variant-numeric:tabular-nums;color:var(--text);margin-top:1px}
 .metrics .mv.bad{color:var(--bad)}
+.metrics .mv.warn{color:var(--warn)}
 .metrics .ag{margin-left:auto;align-self:center;font-family:var(--mono);font-size:12.5px;color:var(--muted);white-space:nowrap;padding:0 8px}
 .metrics .ag b{color:var(--accent);font-weight:500}
 /* node cards (HTML inside foreignObject) */
@@ -252,7 +253,9 @@ footer{border-top:1px solid var(--line);background:var(--surface)}
 .smore:hover{color:var(--accent)}
 .card .cf{margin-top:auto;height:28px;display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden}
 .card .cf b{color:var(--text);font-weight:500}
-.card .cf .sp{flex:1}
+.card .cf .sp{flex:1;min-width:0}
+.card .cf .cache{color:var(--muted);flex:none}
+.card .cf .cache.miss{color:var(--warn)}
 .card .cf .pb{width:70px;height:4px;border-radius:2px;background:color-mix(in srgb,var(--muted) 16%,transparent);overflow:hidden}
 .card .cf .pb span{display:block;height:100%;background:var(--accent)}
 .edge .port{fill:var(--bg);stroke:var(--edge-taken);stroke-width:1.4}
@@ -760,7 +763,10 @@ function agentSteps(m, id, step){
   }
   const sumU = u => (u.input_tokens||0)+(u.output_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0);
   const tokens = res&&res.usage ? sumU(res.usage) : Object.values(usage).reduce((a,u)=>a+sumU(u),0);
-  const v = {steps, model, tokens, modelCalls:res&&res.num_turns||msgs.size, toolCalls:steps.filter(r=>!r.model).length, errors:errs, resErr:!!(res&&res.is_error), res};
+  // prompt cache: read = served from the cache, write = sent at full price and stored
+  const us = res&&res.usage ? [res.usage] : Object.values(usage);
+  const cacheR = us.reduce((a,u)=>a+(u.cache_read_input_tokens||0),0), cacheW = us.reduce((a,u)=>a+(u.cache_creation_input_tokens||0),0);
+  const v = {steps, model, tokens, cacheR, cacheW, modelCalls:res&&res.num_turns||msgs.size, toolCalls:steps.filter(r=>!r.model).length, errors:errs, resErr:!!(res&&res.is_error), res};
   stepCache.set(ck, {n:evs.length, m, v}); return v;
 }
 function lastVisit(nm){ return nm && nm.visits.length ? nm.visits[nm.visits.length-1] : null; }
@@ -1273,10 +1279,11 @@ function renderCard(m, n, g){
   const foot=el('div',{class:'cf'},
     cost>0?el('b',{text:trimCost(cost)}):null, cost>0&&dur!=null?' · ':null, dur!=null?fmtDur(dur):(nm?'':'not run'),
     el('span',{class:'sp'}),
-    pr?el('span',{text:pr.done+'/'+pr.total+(pr.label?' '+clip(pr.label,10):'')}):null,
+    pr?el('span',{style:'min-width:0;overflow:hidden;text-overflow:ellipsis',text:pr.done+'/'+pr.total+(pr.label?' '+clip(pr.label,10):'')}):null,
     pr?el('span',{class:'pb'},el('span',{style:`width:${Math.min(100,pr.done/pr.total*100).toFixed(1)}%`})):null,
     ni?el('span',{text:'🖼'+ni}):null, nt?el('span',{text:'📄'+nt}):null,
-    visits>1?el('span',{text:'×'+visits}):null);
+    visits>1?el('span',{text:'×'+visits}):null,
+    cacheChip(c.run));
   const slowN = S.cursor===S.events.length ? slowOf(S.curRun).find(x=>x.node===n.id) : null;
   if (slowN) foot.prepend(el('span',{class:'slowtag',text:'slow · '}));
   const card=el('div',{class:'card'},
@@ -1290,13 +1297,27 @@ function renderCard(m, n, g){
   fo.replaceChildren(card);
 }
 S.live = !BOOT.readOnly; S.lastEdgeWall = 0;
+// cacheMiss: most of the prompt went out at full price instead of from the
+// prompt cache (a sizeable prefix written, little read). Usually something in
+// the prefix (tools, MCP, system prompt) differs from the last run's.
+const cacheMiss = (r,w) => w>=2000 && w>r;
+const cacheHit = (r,w) => r+w>0 ? Math.round(r/(r+w)*100) : null;
+function cacheText(r,w,miss){
+  return 'Prompt cache: '+cacheHit(r,w)+'% of the input was reused from the cache (cheaper and faster). '+fmtTok(r)+' tokens reused, '+fmtTok(w)+' sent fresh.'
+    +(miss?' Most of the prompt was not reused: its start differs from the last run\'s (tools, MCP servers, system prompt), or the cache expired.':'');
+}
+function cacheChip(a){
+  if (!a || a.cacheR+a.cacheW===0) return null;
+  const miss=cacheMiss(a.cacheR,a.cacheW), t=cacheText(a.cacheR,a.cacheW,miss);
+  return el('span',{class:'cache'+(miss?' miss':''),title:t,'aria-label':t,text:'cache '+cacheHit(a.cacheR,a.cacheW)+'%'});
+}
 // paintMetrics: the run-wide strip (duration, cost, tokens, model/tool calls, errors, agents).
 function runMetrics(m){
-  const r={tokens:0, modelCalls:0, toolCalls:0, errors:0, agents:0, running:0};
+  const r={tokens:0, cacheR:0, cacheW:0, modelCalls:0, toolCalls:0, errors:0, agents:0, running:0};
   const agentNodes=new Set();
   for (const k of Object.keys(m.agents)){
     const i=k.lastIndexOf('#'), id=k.slice(0,i), a=agentSteps(m,id,+k.slice(i+1));
-    r.tokens+=a.tokens; r.modelCalls+=a.modelCalls; r.toolCalls+=a.toolCalls; r.errors+=a.errors; agentNodes.add(id);
+    r.tokens+=a.tokens; r.cacheR+=a.cacheR; r.cacheW+=a.cacheW; r.modelCalls+=a.modelCalls; r.toolCalls+=a.toolCalls; r.errors+=a.errors; agentNodes.add(id);
     const v=m.nodes[id]&&visitOf(m.nodes[id],+k.slice(i+1)); if (a.resErr && !(v&&v.status==='failed')) r.errors++; // failed visits are counted below
   }
   for (const n of Object.values(m.nodes)) for (const v of n.visits) if (v.status==='failed') r.errors++;
@@ -1309,13 +1330,13 @@ const fmtLong = ms => ms<60000 ? fmtDur(ms) : Math.floor(ms/60000)+'m '+Math.rou
 function paintMetrics(m){
   const box=$('metrics'); if (!m || m.t0==null){ box.replaceChildren(); return; }
   const r=runMetrics(m), t1=m.end?m.tEnd:nowFor(m);
-  const cells=[['Duration',fmtLong(t1-m.t0)],['Cost',trimCost(m.cost)],['Tokens',fmtTok(r.tokens)],['Model calls',r.modelCalls],['Tool calls',r.toolCalls],['Errors',r.errors,r.errors>0]];
+  const cells=[['Duration',fmtLong(t1-m.t0)],['Cost',trimCost(m.cost)],['Tokens',fmtTok(r.tokens)],...(r.cacheR+r.cacheW?[['Cache hit',cacheHit(r.cacheR,r.cacheW)+'%',false,'all agents together. '+cacheText(r.cacheR,r.cacheW,cacheMiss(r.cacheR,r.cacheW)),cacheMiss(r.cacheR,r.cacheW)?'warn':'']]:[]),['Model calls',r.modelCalls],['Tool calls',r.toolCalls],['Errors',r.errors,r.errors>0]];
   if (!BOOT.readOnly) { const [l,v,cls,aria] = etaCell(m); cells.splice(1,0,[l,v,false,aria,cls,true]); }
   const sig=cells.map(c=>c[0]+c[1]).join('|')+'|'+r.agents+'|'+r.running;
   if (box.dataset.sig===sig) return; box.dataset.sig=sig;
   box.replaceChildren(...cells.map(([l,v,bad,aria,extra,isEta])=>isEta
       ? el('button',{class:'mc etab',type:'button','aria-haspopup':'true','aria-expanded':String(etaOpen),'aria-controls':'etapop','aria-label':'Estimated time left: '+aria+(l.includes('·')?'. Over the last 24h shown ETAs were off by '+l.split('error ')[1]:'')+'. Press for how it was made.',onclick:ev=>{ ev.stopPropagation(); etaOpen=!etaOpen; paintEtaPop(); }},el('span',{class:'ml',text:l,style:'display:block'}),el('span',{class:'mv '+extra,text:v,style:'display:block'}))
-      : el('div',{class:'mc'},el('div',{class:'ml',text:l}),el('div',{class:'mv'+(bad?' bad':''),text:v}))),
+      : el('div',{class:'mc',title:aria||null},el('div',{class:'ml',text:l}),el('div',{class:'mv'+(bad?' bad':'')+(extra?' '+extra:''),text:v}))),
     ...(r.agents?[el('span',{class:'ag'},r.agents+' agent'+(r.agents>1?'s':''),r.running?[' · ',el('b',{text:r.running+' running'})]:null)]:[]));
   paintEtaPop();
 }
