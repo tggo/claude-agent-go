@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-29
+
 ### Added
+- `sessions`: a read-only view of local Claude Code transcripts (`~/.claude/projects/<slug>/*.jsonl`). `Reader.List(since, repo)` returns one `Session` per transcript: title, branches (including ones that Bash created or pushed), first prompt, last words, `MidTool`, activity bursts, and gates (commit, push and test calls, each paired with its result). Subagent transcripts are folded in, and a half-written last line is tolerated. `RunningCommands`, `CommandsIn` and `Busy` list the agent commands running right now, by working directory (macOS lsof+ps, Linux /proc+ps). `cag sessions` prints all of it.
+- `workspace.Status(ctx, dir, base)`: unpushed, uncommitted and behind counts for a worktree, plus the paths that would conflict on merge, found with `git merge-tree --write-tree` and no checkout. `MergeChecked=false` on git < 2.38. `examples/worktree-pr` uses it.
+- graphweb:
+  - **Freshness.** `/api/events` sends a `heartbeat` event (`WithHeartbeat`, default 20s). The page dims and says it is stale after 2.5 silent beats or a connection error, so a dead page no longer looks live.
+  - **Need you.** A header counter of runs that are waiting, paused or failed.
+  - **Time split.** `TimeSplit`, `RunSummary.Split` and `GET /api/split?period=` show where a run's time went: working, waiting on a person, paused, failed. The parts add up to the total.
+  - **ETA.** `Backtest` and `GET /api/eta` estimate when a run will finish: the median of what was left in past runs of the same graph from the same node visit, checked by a leave-one-out backtest. The band shown is the backtest's p90 error. No ETA is shown with fewer than 5 finished runs, and a live score tracks how the shown ETAs held up over 24h. A node slower than 9 in 10 past visits turns amber. Runs in progress get their own board lane. Demo: `examples/eta`.
 - `transport.SessionMount(hostDir, sandbox)`: keeps the CLI's sessions across sandbox runs, so `runner` + `Input.Resume` works in `DockerSandbox` and `AppleSandbox`. Until now each fresh box lost the session with its tmpfs `$HOME`. Only this workspace's `projects/<slug>` folder is mounted, read-write. `docs/sandboxes.md` now explains how to pick a box lifetime: `client`, `runner` + `SessionMount`, or sbx.
 
 ## [0.8.0] - 2026-11-28
@@ -312,7 +321,8 @@ First public release. A Go SDK for building agents on top of the Claude Code CLI
   `tools`). >90% unit coverage on every substantive package; 18 integration tests
   assert behavior against the real binary.
 
-[Unreleased]: https://github.com/tggo/claude-agent-go/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/tggo/claude-agent-go/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/tggo/claude-agent-go/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/tggo/claude-agent-go/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tggo/claude-agent-go/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/tggo/claude-agent-go/compare/v0.5.0...v0.6.0
