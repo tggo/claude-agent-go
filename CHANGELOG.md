@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- TCP forwards through the sandbox gateway: `AppleSandbox.Forwards []transport.TCPForward` (= `gateway.Forward{Name, Port, Target}`). The gateway listens on each port and pipes to the target the caller names, e.g. a test database on the host; the agent gets `SANDBOX_FWD_<NAME>=<gateway ip>:<port>` and still has only its one route, to the gateway. `gateway.ServeForwards`, `gateway.CheckForwards`; `cag-gateway` reads `GATEWAY_FORWARDS`. Rebuild the gateway image to use it.
 - `runner.WithMinimal()`: `--bare --strict-mcp-config --exclude-dynamic-system-prompt-sections`. A plain `claude -p` sends ~38k tokens of tools, MCP, plugins and hooks from `~/.claude`, and the prompt cache misses between launches. With `WithMinimal` the prefix is ~1.8k tokens and a second launch, even from another workspace, reads it from the cache. The agent gets only Bash, Edit and Read, and auth is strictly `ANTHROPIC_API_KEY`. `Effective.Minimal` reports it.
 - graphweb: prompt cache per agent node. The card footer shows `cache NN%` (read vs written), and `cache miss` in amber when most of a sizeable prompt was written instead of read. The metrics strip has a run-wide `Cache hit`. `RunSummary` and `NodeSummary` gain `CacheRead`/`CacheWrite`, and `NodeSummary.CacheMiss`.
 

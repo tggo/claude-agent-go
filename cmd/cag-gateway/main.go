@@ -4,9 +4,11 @@
 //	GATEWAY_ADDR    listen address (default ":3128")
 //	GATEWAY_ALLOW   comma-separated egress allow-list, e.g. "api.anthropic.com:443,*.github.com"
 //	GATEWAY_ROUTES  JSON list of {"name","upstream","header","value"} routes
+//	GATEWAY_FORWARDS JSON list of {"name","port","target"} TCP forwards
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -23,6 +25,18 @@ func main() {
 		log.Error("gateway", "err", err)
 		os.Exit(1)
 	}
+}
+
+func forwards() ([]gateway.Forward, error) {
+	raw := os.Getenv("GATEWAY_FORWARDS")
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var fs []gateway.Forward
+	if err := json.Unmarshal([]byte(raw), &fs); err != nil {
+		return nil, err
+	}
+	return fs, gateway.CheckForwards(fs)
 }
 
 func config(log *slog.Logger) (string, gateway.Config, error) {
@@ -57,7 +71,20 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("gateway listening", "addr", addr, "allow", len(cfg.Allow), "routes", len(cfg.Routes))
+	fs, err := forwards()
+	if err != nil {
+		return err
+	}
+	if len(fs) > 0 {
+		errc := make(chan error, 1)
+		go func() { errc <- gateway.ServeForwards(context.Background(), fs, log, cfg.DialTimeout) }()
+		select {
+		case err := <-errc: // a port that cannot be bound fails the gateway at once
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	log.Info("gateway listening", "addr", addr, "allow", len(cfg.Allow), "routes", len(cfg.Routes), "forwards", len(fs))
 	srv := &http.Server{Addr: addr, Handler: g, ReadHeaderTimeout: 10 * time.Second}
 	return srv.ListenAndServe()
 }

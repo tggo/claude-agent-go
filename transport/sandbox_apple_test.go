@@ -761,3 +761,46 @@ func TestAppleRunArgvMCPGatewayByIP(t *testing.T) {
 		t.Fatal("caller's args were modified")
 	}
 }
+
+func TestAppleRunArgvForwards(t *testing.T) {
+	a, _ := fakeContainer(t)
+	a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
+	a.Sandbox.User = "1000:1001"
+	a.Forwards = []TCPForward{{Name: "test-mongo", Port: 27017, Target: "192.168.64.1:55013"}}
+	argv, _, err := a.runArgv(normalized(t, a), []string{"-p", "x"}, CommandOpts{}, "r3", "192.168.128.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasPair(argv, "-e", "SANDBOX_FWD_TEST_MONGO=192.168.128.7:27017") {
+		t.Errorf("the agent is not told where the forward is:\n%s", strings.Join(argv, "\n"))
+	}
+	if strings.Contains(strings.Join(argv, " "), "55013") {
+		t.Error("the agent must not see the target, only the gateway's address")
+	}
+	script := argv[indexOf(argv, "img:1")+2]
+	if !strings.Contains(script, "ip route add 192.168.128.7/32 dev eth0") || strings.Count(script, "ip route add") != 1 {
+		t.Errorf("forwards must not add routes: still one route to the gateway:\n%s", script)
+	}
+}
+
+func TestAppleSpecForwardErrors(t *testing.T) {
+	for name, fw := range map[string][]TCPForward{
+		"gateway port": {{Name: "x", Port: 3128, Target: "h:1"}},
+		"bad target":   {{Name: "x", Port: 5000, Target: "nope"}},
+		"dup name":     {{Name: "x", Port: 5000, Target: "h:1"}, {Name: "x", Port: 5001, Target: "h:1"}},
+	} {
+		a, _ := fakeContainer(t)
+		a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
+		a.Sandbox.User = "1000"
+		a.Forwards = fw
+		if _, err := a.spec(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	a, _ := fakeContainer(t)
+	a.Forwards = []TCPForward{{Name: "x", Port: 5000, Target: "h:1"}}
+	a.Sandbox.User = "1000"
+	if _, err := a.spec(); err == nil {
+		t.Error("forwards without NetAllow accepted")
+	}
+}

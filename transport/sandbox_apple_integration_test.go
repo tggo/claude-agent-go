@@ -373,3 +373,42 @@ func TestIntegrationAppleLockdownIgnoresPlantedBinary(t *testing.T) {
 		t.Errorf("routes not locked down:\n%s", out)
 	}
 }
+
+// TestIntegrationAppleForwardReachesHostTCP: a TCP service on the host is
+// reachable through a named forward, and not directly (the agent keeps its
+// single route to the gateway).
+func TestIntegrationAppleForwardReachesHostTCP(t *testing.T) {
+	l, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				buf := make([]byte, 64)
+				n, _ := c.Read(buf)
+				_, _ = c.Write(append([]byte("echo "), buf[:n]...))
+			}()
+		}
+	}()
+	port := l.Addr().(*net.TCPAddr).Port
+	a := appleTestSandbox(t, realDir(t))
+	a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
+	host := fmt.Sprintf("%s:%d", hostIP(t, "default"), port)
+	a.Forwards = []TCPForward{{Name: "echo", Port: 7001, Target: host}}
+	out, errOut, _ := appleRun(t, a, `
+printf 'ping\n' | curl -s -m 10 telnet://$SANDBOX_FWD_ECHO; echo "|via=$?"
+printf 'ping\n' | curl -s -m 5 telnet://`+host+`; echo "|direct=$?"`)
+	if !strings.Contains(out, "echo ping") || !strings.Contains(out, "|via=") {
+		t.Fatalf("forward did not reach the host service:\n%s\n%s", out, errOut)
+	}
+	if strings.Count(out, "echo ping") != 1 || strings.Contains(out, "|direct=0") {
+		t.Errorf("the host service was reachable without the forward:\n%s", out)
+	}
+}

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tggo/claude-agent-go/gateway"
 )
 
 // AppleSandbox runs every claude invocation in a fresh container of Apple's
@@ -56,6 +58,12 @@ type AppleSandbox struct {
 
 	// Routes are the gateway's secret-injecting routes (see AnthropicRoute).
 	Routes []GatewayRoute
+	// Forwards are plain TCP pipes through the gateway to services the
+	// caller names (e.g. a test database on the host). The agent reaches
+	// each at the gateway's IP and Port, given to it as
+	// SANDBOX_FWD_<NAME>=<ip>:<port> (name upper-cased, "-" → "_"). The
+	// agent still has only its one route, to the gateway. Needs NetAllow.
+	Forwards []TCPForward
 	// GatewayImage runs the gateway. It must be in the `container` image store:
 	// `container build -f gateway/Dockerfile -t claude-agent-go/gateway:dev .`
 	// Required when the sandbox uses NetAllow or Routes.
@@ -95,7 +103,7 @@ func (a AppleSandbox) bin() string {
 }
 
 func (a AppleSandbox) needsGateway(s Sandbox) bool {
-	return s.Network.Mode == NetAllow || len(a.Routes) > 0
+	return s.Network.Mode == NetAllow || len(a.Routes) > 0 || len(a.Forwards) > 0
 }
 
 func (a AppleSandbox) netName(s Sandbox) string { return s.Name + "-net" }
@@ -121,6 +129,14 @@ func (a AppleSandbox) spec() (Sandbox, error) {
 	}
 	if a.needsGateway(s) && a.GatewayImage == "" {
 		return bad("GatewayImage is required for an allow-list or routes")
+	}
+	if err := gateway.CheckForwards(a.Forwards); err != nil {
+		return bad("%v", err)
+	}
+	for _, f := range a.Forwards {
+		if strconv.Itoa(f.Port) == GatewayPort {
+			return bad("forward %q: port %d is the gateway's own", f.Name, f.Port)
+		}
 	}
 	if a.needsGateway(s) && !numericUser.MatchString(s.User) {
 		// The lock-down wrapper drops root with setpriv, which needs ids.
@@ -191,7 +207,7 @@ const labelCfg = "cag.cfg"
 // allow-list, route (or secret) or image replaces the gateway instead of
 // silently reusing the old one. A hash, so the label does not carry secrets.
 func (a AppleSandbox) gatewayCfg(s Sandbox) string {
-	b, _ := json.Marshal([]any{a.GatewayImage, s.Network.Allow, a.Routes})
+	b, _ := json.Marshal([]any{a.GatewayImage, s.Network.Allow, a.Routes, a.Forwards})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:8])
 }
@@ -249,8 +265,10 @@ func (a AppleSandbox) up(ctx context.Context) (string, error) {
 			"-e", "GATEWAY_ADDR=:" + GatewayPort,
 			"-e", "GATEWAY_ALLOW=" + strings.Join(s.Network.Allow, ","),
 			"-e", "GATEWAY_ROUTES", // value via the environment, not argv: it holds secrets
+			"-e", "GATEWAY_FORWARDS",
 			a.GatewayImage}
-		if _, se, err := a.exec(ctx, []string{"GATEWAY_ROUTES=" + string(routes)}, args...); err != nil {
+		fwds, _ := json.Marshal(a.Forwards)
+		if _, se, err := a.exec(ctx, []string{"GATEWAY_ROUTES=" + string(routes), "GATEWAY_FORWARDS=" + string(fwds)}, args...); err != nil {
 			return "", fmt.Errorf("sandbox gateway: %w: %s", err, se)
 		}
 	case info.Status.State != "running":
@@ -465,6 +483,9 @@ func (a AppleSandbox) runArgv(s Sandbox, args []string, opt CommandOpts, runID, 
 		proxy := "http://" + net.JoinHostPort(gatewayIP, GatewayPort)
 		env = append(env, "HTTPS_PROXY="+proxy, "https_proxy="+proxy, "HTTP_PROXY="+proxy, "http_proxy="+proxy,
 			"NO_PROXY="+gatewayIP, "no_proxy="+gatewayIP)
+		for _, f := range a.Forwards {
+			env = append(env, ForwardEnv(f.Name)+"="+net.JoinHostPort(gatewayIP, strconv.Itoa(f.Port)))
+		}
 		for _, r := range a.Routes {
 			if r.Name == "anthropic" {
 				env = append(env, "ANTHROPIC_BASE_URL="+proxy+"/r/anthropic",
