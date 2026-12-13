@@ -62,6 +62,11 @@ type DockerSandbox struct {
 
 	// Routes are the gateway's secret-injecting routes (see AnthropicRoute).
 	Routes []GatewayRoute
+	// Forwards are plain TCP pipes through the gateway to services the
+	// caller names (e.g. a test database published on the Docker host). The
+	// agent reaches each at gateway:<Port>, given to it as
+	// SANDBOX_FWD_<NAME>. The agent's network still has no other route.
+	Forwards []TCPForward
 	// GatewayImage runs the gateway (build it from gateway/Dockerfile).
 	// Required when the sandbox uses NetAllow or Routes.
 	GatewayImage string
@@ -87,7 +92,7 @@ func (d DockerSandbox) Command(context.Context, []string, CommandOpts) *exec.Cmd
 }
 
 func (d DockerSandbox) needsGateway(s Sandbox) bool {
-	return s.Network.Mode == NetAllow || len(d.Routes) > 0
+	return s.Network.Mode == NetAllow || len(d.Routes) > 0 || len(d.Forwards) > 0
 }
 
 func (d DockerSandbox) netName(s Sandbox) string { return s.Name + "-net" }
@@ -104,6 +109,9 @@ func (d DockerSandbox) spec() (Sandbox, error) {
 	}
 	if d.needsGateway(s) && d.GatewayImage == "" {
 		return s, fmt.Errorf("%w: GatewayImage is required for an allow-list or routes", ErrSandbox)
+	}
+	if err := checkDockerForwards(d.Forwards); err != nil {
+		return s, err
 	}
 	return s, nil
 }
@@ -125,7 +133,8 @@ func (d DockerSandbox) Up(ctx context.Context) error {
 		Labels: map[string]string{labelSandbox: s.Name}}); err != nil {
 		return fmt.Errorf("sandbox network: %w", err)
 	}
-	ids, err := d.Engine.ListContainers(ctx, map[string]string{labelSandbox: s.Name, labelRole: "gateway"})
+	cfg := d.gatewayCfg(s)
+	ids, err := d.currentGateway(ctx, s, cfg)
 	if err != nil {
 		return err
 	}
@@ -137,15 +146,17 @@ func (d DockerSandbox) Up(ctx context.Context) error {
 		return nil
 	}
 	routes, _ := json.Marshal(d.Routes)
+	fwds, _ := json.Marshal(d.Forwards)
 	gw := ContainerSpec{
 		Image: d.GatewayImage,
 		Env: []string{
 			"GATEWAY_ADDR=:" + GatewayPort,
 			"GATEWAY_ALLOW=" + strings.Join(s.Network.Allow, ","),
 			"GATEWAY_ROUTES=" + string(routes),
+			"GATEWAY_FORWARDS=" + string(fwds),
 		},
 		User:   "65532",
-		Labels: map[string]string{labelSandbox: s.Name, labelRole: "gateway"},
+		Labels: map[string]string{labelSandbox: s.Name, labelRole: "gateway", labelCfg: cfg},
 		HostConfig: HostConfig{
 			ReadonlyRootfs: true,
 			CapDrop:        []string{"ALL"},
@@ -233,6 +244,9 @@ func (d DockerSandbox) agentSpec(s Sandbox, args []string, opt CommandOpts, runI
 		proxy := "http://" + GatewayHost + ":" + GatewayPort
 		env = append(env, "HTTPS_PROXY="+proxy, "https_proxy="+proxy, "HTTP_PROXY="+proxy, "http_proxy="+proxy,
 			"NO_PROXY="+GatewayHost, "no_proxy="+GatewayHost)
+		for _, f := range d.Forwards {
+			env = append(env, ForwardEnv(f.Name)+"="+GatewayHost+":"+strconv.Itoa(f.Port))
+		}
 		for _, r := range d.Routes {
 			if r.Name == "anthropic" {
 				env = append(env, "ANTHROPIC_BASE_URL="+GatewayURL("anthropic"),

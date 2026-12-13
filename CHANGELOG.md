@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-13
+
+### Added
+- `DockerSandbox.Forwards []transport.TCPForward`: the same TCP forwards through the gateway as `AppleSandbox`. The agent gets `SANDBOX_FWD_<NAME>=gateway:<port>` and its network still has no other route.
+
+### Fixed
+- `DockerSandbox` no longer reuses a gateway started with another allow-list, route, forward or image: the gateway carries a config hash label (as on Apple) and a mismatch replaces it.
+
 ## [0.10.0] - 2026-11-30
 
 ### Added
