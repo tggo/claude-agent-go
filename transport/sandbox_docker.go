@@ -218,8 +218,10 @@ func (d DockerSandbox) agentSpec(s Sandbox, args []string, opt CommandOpts, runI
 	if _, err := strconv.Atoi(uid); err == nil {
 		home += ",uid=" + uid
 	}
+	// /tmp allows exec: Docker mounts a tmpfs noexec by default, and `go test`
+	// (like other toolchains) builds its test binary there and runs it.
 	hc := HostConfig{
-		Tmpfs:          map[string]string{"/tmp": "rw,nosuid,nodev,size=512m", agentHome: home},
+		Tmpfs:          map[string]string{"/tmp": "rw,exec,nosuid,nodev,size=512m", agentHome: home},
 		ReadonlyRootfs: true,
 		CapDrop:        []string{"ALL"},
 		SecurityOpt:    []string{"no-new-privileges:true"},

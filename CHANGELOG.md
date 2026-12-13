@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-13
+
+### Fixed
+- `DockerSandbox`: `/tmp` allows exec. Docker mounts a tmpfs `noexec` by default, so `go test` could not run the test binary it builds there.
+
 ## [0.11.0] - 2026-12-13
 
 ### Added

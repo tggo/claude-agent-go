@@ -56,6 +56,9 @@ func TestDockerSandboxForwards(t *testing.T) {
 	if aenv := strings.Join(agent.Env, "\n"); !strings.Contains(aenv, "SANDBOX_FWD_TEST_MONGO=gateway:27017") {
 		t.Errorf("agent env: %s", aenv)
 	}
+	if tmp := agent.HostConfig.Tmpfs["/tmp"]; !strings.Contains(tmp, "exec") || strings.Contains(tmp, "noexec") {
+		t.Errorf("/tmp must allow exec (go test runs its binary there): %q", tmp)
+	}
 
 	d.Forwards = append(d.Forwards, TCPForward{Name: "redis", Port: 6379, Target: "host.docker.internal:55014"})
 	run()
