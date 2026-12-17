@@ -51,6 +51,11 @@ func ProjectDir(workDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The CLI names the folder after the real path (/var -> /private/var on
+	// macOS), so resolve symlinks the same way.
+	if real, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = real
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err

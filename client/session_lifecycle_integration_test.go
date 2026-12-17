@@ -5,11 +5,15 @@ package client
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tggo/claude-agent-go/sessions"
 )
 
 func lifecycleSession(t *testing.T, sc SessionConfig) (*Session, func() []Event) {
@@ -142,6 +146,25 @@ func TestSession_HandOverLock(t *testing.T) {
 	}
 	if turn.SessionID != s.ID() || !strings.Contains(turn.Text, "HERON") || !strings.Contains(turn.Text, "MAPLE") {
 		t.Fatalf("after reacquire: %q in %q", turn.Text, turn.SessionID)
+	}
+
+	// The lock sits next to the transcript it guards.
+	if _, err := os.Stat(filepath.Join(lockDir, s.ID()+".jsonl")); err != nil {
+		t.Errorf("no transcript next to the lock: %v", err)
+	}
+	// History has all three turns in order, the terminal's one included.
+	hist, err := s.History(sessions.HistoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, m := range hist {
+		lines = append(lines, m.Role+": "+m.Text)
+	}
+	all := strings.Join(lines, "\n")
+	iH, iM, iW := strings.Index(all, "HERON-5. Reply"), strings.Index(all, "MAPLE. Reply"), strings.Index(all, "What are the two words")
+	if len(hist) != 6 || iH < 0 || iM < iH || iW < iM {
+		t.Fatalf("history:\n%s", all)
 	}
 }
 

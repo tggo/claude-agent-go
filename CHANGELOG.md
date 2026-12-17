@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `client.Session` (`OpenSession(SessionConfig)`): a conversation a host keeps open across turns and processes. It starts claude on the first `Send`/`Query`, and again with `--resume <same id>` after the process died (crash, OOM, kill) or was stopped by `IdleTimeout`. `Release` interrupts a running turn, closes the process cleanly and drops the session lock; while someone else holds the lock, `Send` and `Reacquire` return a `*client.HeldError` (`errors.Is(err, client.ErrHeldElsewhere)`) and start nothing. `EventStarted` (with `Resumed`) and `EventStopped` (`idle`/`release`/`close`) join the event stream.
 - `client.LockSession(dir, id, holder)`, `client.LockPath`, `client.ProjectDir(workDir)`: the per-session lock file (`<id>.lock` next to the transcript; flock on Unix). It is advisory: a plain `claude --resume` does not look at it.
 - `cag attach <session-id>`: takes the session's lock, runs `claude --resume <id>` on the terminal, and drops the lock when claude exits.
+- `sessions.History(path, opts)` / `ReadHistory`: one session's conversation in order, as typed `sessions.Message`s (user prompts, assistant replies with their tool calls; tool output only with `ToolOutput`). Lines of one assistant reply are merged; thinking, meta lines and harness-injected text are left out. `sessions.TranscriptPath(root, workDir, id)` finds the file; `client.Session.History` reads its own (local transport). Fuzzed.
+
+### Fixed
+- `client.ProjectDir` and `sessions.TranscriptPath` resolve symlinks in the work dir, as the CLI does when it names the project folder (`/var` is `/private/var` on macOS).
 
 ### Changed
 - `client.Client.Query` is `Send` plus a wait for the next result. Lines that arrive between two `Query` calls no longer land in the next `Turn.Events`; they go to `OnEvent` only.

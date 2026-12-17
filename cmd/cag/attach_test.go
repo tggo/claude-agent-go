@@ -51,6 +51,7 @@ func TestAttachHoldsLockWhileClaudeRuns(t *testing.T) {
 }
 
 func TestAttachUsage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	var out bytes.Buffer
 	if _, err := attachRun(nil, nil, &out, &out); !errors.As(err, new(usageError)) {
 		t.Fatalf("err = %v", err)

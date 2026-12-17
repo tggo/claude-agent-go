@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tggo/claude-agent-go/sessions"
 )
 
 // fakeSession is a claude that logs its argv (one line per start) to
@@ -329,5 +331,31 @@ func TestSessionInterruptWithoutProcess(t *testing.T) {
 	}
 	if err := s.Release(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSessionHistory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	work := t.TempDir()
+	s, err := OpenSession(SessionConfig{Config: Config{WorkDir: work}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := s.History(sessions.HistoryOptions{}); err != nil || h != nil {
+		t.Fatalf("no transcript yet: %v %v", h, err)
+	}
+	p, _ := sessions.TranscriptPath("", work, s.ID())
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	line := `{"type":"user","uuid":"u","message":{"role":"user","content":"hi"}}` + "\n"
+	if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.History(sessions.HistoryOptions{})
+	if err != nil || len(h) != 1 || h[0].Text != "hi" {
+		t.Fatalf("history = %+v, %v", h, err)
+	}
+	// The lock dir for this work dir is the transcript's folder.
+	if d, _ := ProjectDir(work); d != filepath.Dir(p) {
+		t.Errorf("ProjectDir %s, transcript dir %s", d, filepath.Dir(p))
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tggo/claude-agent-go/claudecli"
+	"github.com/tggo/claude-agent-go/sessions"
 )
 
 // SessionConfig configures a Session: the Config of every claude process it
@@ -228,6 +229,23 @@ func (s *Session) Query(ctx context.Context, prompt string, onEvent func(claudec
 	s.lastActive.Store(time.Now().UnixNano())
 	defer s.armIdle()
 	return c.Query(ctx, prompt, onEvent)
+}
+
+// History returns the session's conversation from its transcript, for a UI
+// that connects late (sessions.History). It reads the local
+// ~/.claude/projects, so it sees a session run by the Local transport, not
+// one inside a container or on another host. A session that has not taken a
+// message yet has no transcript: History then returns an empty list.
+func (s *Session) History(opt sessions.HistoryOptions) ([]sessions.Message, error) {
+	p, err := sessions.TranscriptPath("", s.cfg.WorkDir, s.cfg.ID)
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := sessions.History(p, opt)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return msgs, err
 }
 
 // Interrupt stops the running turn, if any.
