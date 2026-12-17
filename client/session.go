@@ -54,12 +54,11 @@ type Session struct {
 	onEvent func(Event)
 	emitMu  sync.Mutex
 
-	mu      sync.Mutex
-	pending []Event // EventStarted, emitted once mu is released
-	cur     *Client
-	lock    *SessionLock
-	closed  bool
-	idle    *time.Timer
+	mu     sync.Mutex
+	cur    atomic.Pointer[Client] // written under mu; read freely
+	lock   *SessionLock
+	closed bool
+	idle   *time.Timer
 
 	hasTranscript atomic.Bool
 	lastActive    atomic.Int64 // unix nanos of the last event or Send
@@ -90,17 +89,14 @@ func (s *Session) ID() string { return s.cfg.ID }
 
 // Busy reports whether a turn is running.
 func (s *Session) Busy() bool {
-	s.mu.Lock()
-	c := s.cur
-	s.mu.Unlock()
+	c := s.cur.Load()
 	return c != nil && c.Busy()
 }
 
 // Running reports whether a claude process is up.
 func (s *Session) Running() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cur != nil && !isDone(s.cur)
+	c := s.cur.Load()
+	return c != nil && !isDone(c)
 }
 
 func isDone(c *Client) bool {
@@ -137,35 +133,18 @@ func (s *Session) emit(e Event) {
 	s.onEvent(e)
 }
 
-// unlock releases s.mu and then emits the events queued under it, so the
-// caller's OnEvent never runs while s.mu is held and may call any method.
-func (s *Session) unlock() {
-	evs := s.pending
-	s.pending = nil
-	s.mu.Unlock()
-	for _, e := range evs {
-		s.emit(e)
-	}
-}
-
-// later queues an event for unlock. Callers hold s.mu.
-func (s *Session) later(e Event) {
-	e.Time = time.Now()
-	s.pending = append(s.pending, e)
-}
-
 // ensure returns a live process, starting one (taking the lock first) when
 // there is none. Callers hold s.mu.
 func (s *Session) ensure(ctx context.Context) (*Client, error) {
 	if s.closed {
 		return nil, errors.New("client: session is closed")
 	}
-	if s.cur != nil {
-		if !isDone(s.cur) {
-			return s.cur, nil
+	if c := s.cur.Load(); c != nil {
+		if !isDone(c) {
+			return c, nil
 		}
-		_ = s.cur.Close() // reap the dead one; its exit was already reported
-		s.cur = nil
+		_ = c.Close() // reap the dead one; its exit was already reported
+		s.cur.Store(nil)
 	}
 	if s.cfg.LockDir != "" && s.lock == nil {
 		l, err := LockSession(s.cfg.LockDir, s.cfg.ID, s.cfg.Holder)
@@ -182,12 +161,12 @@ func (s *Session) ensure(ctx context.Context) (*Client, error) {
 		cfg.SessionID = s.cfg.ID
 	}
 	cfg.OnEvent = s.emit
+	cfg.startEvent = &Event{Kind: EventStarted, Resumed: resumed}
 	c, err := New(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	s.cur = c
-	s.later(Event{Kind: EventStarted, Resumed: resumed})
+	s.cur.Store(c)
 	return c, nil
 }
 
@@ -196,7 +175,7 @@ func (s *Session) ensure(ctx context.Context) (*Client, error) {
 // session's lock it returns a *HeldError and starts nothing.
 func (s *Session) Send(ctx context.Context, prompt string) error {
 	s.mu.Lock()
-	defer s.unlock()
+	defer s.mu.Unlock()
 	c, err := s.ensure(ctx)
 	if err != nil {
 		return err
@@ -222,11 +201,12 @@ func (s *Session) Send(ctx context.Context, prompt string) error {
 func (s *Session) Query(ctx context.Context, prompt string, onEvent func(claudecli.StreamEvent)) (*Turn, error) {
 	s.mu.Lock()
 	c, err := s.ensure(ctx)
-	s.unlock()
+	// Before unlocking, so an idle check cannot stop the process in between.
+	s.lastActive.Store(time.Now().UnixNano())
+	s.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	s.lastActive.Store(time.Now().UnixNano())
 	defer s.armIdle()
 	return c.Query(ctx, prompt, onEvent)
 }
@@ -250,9 +230,7 @@ func (s *Session) History(opt sessions.HistoryOptions) ([]sessions.Message, erro
 
 // Interrupt stops the running turn, if any.
 func (s *Session) Interrupt(ctx context.Context) error {
-	s.mu.Lock()
-	c := s.cur
-	s.mu.Unlock()
+	c := s.cur.Load()
 	if c == nil || isDone(c) {
 		return nil
 	}
@@ -265,7 +243,7 @@ func (s *Session) Interrupt(ctx context.Context) error {
 // The next Send or Reacquire takes the session back.
 func (s *Session) Release(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.unlock()
+	defer s.mu.Unlock()
 	return s.stop(ctx, "release")
 }
 
@@ -274,7 +252,7 @@ func (s *Session) Release(ctx context.Context) error {
 // else holds the lock.
 func (s *Session) Reacquire(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.unlock()
+	defer s.mu.Unlock()
 	_, err := s.ensure(ctx)
 	return err
 }
@@ -282,7 +260,7 @@ func (s *Session) Reacquire(ctx context.Context) error {
 // Close stops the process and drops the lock for good.
 func (s *Session) Close() error {
 	s.mu.Lock()
-	defer s.unlock()
+	defer s.mu.Unlock()
 	if s.closed {
 		return nil
 	}
@@ -300,8 +278,7 @@ var interruptWait = 10 * time.Second
 // stop ends the process (interrupting a turn first) and drops the lock.
 // Callers hold s.mu.
 func (s *Session) stop(ctx context.Context, why string) error {
-	c := s.cur
-	s.cur = nil
+	c := s.cur.Swap(nil)
 	var err error
 	if c != nil && !isDone(c) {
 		if c.Busy() {
@@ -353,8 +330,8 @@ func (s *Session) armIdleLocked() {
 func (s *Session) idleCheck() {
 	d := s.cfg.IdleTimeout
 	s.mu.Lock()
-	defer s.unlock()
-	c := s.cur
+	defer s.mu.Unlock()
+	c := s.cur.Load()
 	if s.closed || c == nil || isDone(c) {
 		return
 	}
@@ -367,7 +344,7 @@ func (s *Session) idleCheck() {
 		s.idle.Reset(wait)
 		return
 	}
-	s.cur = nil
+	s.cur.Store(nil)
 	c.enqueue(Event{Kind: EventStopped, Text: "idle"})
 	_ = c.Close()
 }

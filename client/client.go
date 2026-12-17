@@ -127,6 +127,10 @@ type Config struct {
 	// permits without asking. Set CanUseTool to take control of other tools.
 	OnAskUser AskUserFunc
 
+	// startEvent, when set, is the first event of the process (a Session's
+	// EventStarted), queued before anything the process writes.
+	startEvent *Event
+
 	// denyOtherTools is set by applyClientDefaults: OnAskUser without CanUseTool
 	// and without a permissive mode (bypassPermissions / SkipPermissions).
 	denyOtherTools bool
@@ -190,6 +194,12 @@ type Client struct {
 	stderrTail *tailBuffer
 
 	busy atomic.Bool // a turn is running (see Busy)
+
+	// results counts the result lines read so far. Each event carries the
+	// count at the time it was read (Event.epoch), so a Query can skip the
+	// events of turns that ended before it started, even when the pump has
+	// not handed them out yet.
+	results atomic.Int64
 
 	// waiter is the Query that wants this turn's stream events, if any.
 	waiterMu sync.Mutex
@@ -292,6 +302,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	c.qcond = sync.NewCond(&c.qmu)
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
+	if cfg.startEvent != nil {
+		c.enqueue(*cfg.startEvent)
+	}
 
 	go c.pump()
 	go c.readLoop(stdout)
@@ -434,10 +447,12 @@ func (c *Client) readLoop(stdout io.Reader) {
 			continue
 		}
 		if ev := claudecli.ParseStreamLine(cp); ev != nil {
+			e := Event{Kind: EventStream, Stream: ev, epoch: c.results.Load()}
 			if ev.IsResult() {
 				c.busy.Store(false)
+				c.results.Add(1)
 			}
-			c.enqueue(Event{Kind: EventStream, Stream: ev})
+			c.enqueue(e)
 		}
 	}
 	werr := c.proc.Wait()
@@ -458,6 +473,10 @@ func (c *Client) enqueue(ev Event) {
 		ev.Time = time.Now()
 	}
 	c.qmu.Lock()
+	if c.qeof { // nothing follows EventExited
+		c.qmu.Unlock()
+		return
+	}
 	c.q = append(c.q, ev)
 	c.qcond.Signal()
 	c.qmu.Unlock()
@@ -465,6 +484,7 @@ func (c *Client) enqueue(ev Event) {
 
 // turnWaiter is a Query waiting for the stream events of its turn.
 type turnWaiter struct {
+	from int64 // results read when the Query started; older events are not its own
 	ch   chan *claudecli.StreamEvent
 	gone chan struct{} // closed when the Query returns
 }
@@ -496,7 +516,7 @@ func (c *Client) pump() {
 		c.waiterMu.Lock()
 		w := c.waiter
 		c.waiterMu.Unlock()
-		if w == nil {
+		if w == nil || ev.epoch < w.from {
 			continue
 		}
 		select {
@@ -549,6 +569,7 @@ func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecl
 
 	w := &turnWaiter{ch: make(chan *claudecli.StreamEvent), gone: make(chan struct{})}
 	c.waiterMu.Lock()
+	w.from = c.results.Load()
 	c.waiter = w
 	c.waiterMu.Unlock()
 	defer func() {

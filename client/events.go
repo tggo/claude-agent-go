@@ -52,6 +52,8 @@ type Event struct {
 	Err     error // EventExited
 	// Permission is set on EventPermission and EventPermissionDone.
 	Permission *PermissionEvent
+
+	epoch int64 // EventStream: results read before this line (see Client.results)
 }
 
 func (c *Client) emitPermission(kind EventKind, pe PermissionEvent) {
