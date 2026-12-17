@@ -168,6 +168,56 @@ t2, _ := c.Query(ctx, "What number did I say?", nil) // t2.Text recalls "7"
 `client.Config.OnAskUser` answers the CLI's built-in `AskUserQuestion` tool from
 your code (Slack, a web form, stdin via `client.AnswerFromStdin`).
 
+#### Long-lived sessions a host keeps open
+
+A chat server, a runner daemon or a bot keeps one conversation open for days:
+`client.Session` starts `claude` on the first message and again with
+`--resume <same id>` after the process died or was stopped for being idle.
+Every line the CLI writes, every message sent, permission requests and process
+starts and exits come in order on `OnEvent`, also between turns:
+
+```go
+dir, _ := client.ProjectDir(workDir) // the lock sits next to the transcript
+s, _ := client.OpenSession(client.SessionConfig{
+    ID:          sessionID, // a UUID you keep; client.NewSessionID() makes one
+    Existing:    true,      // it has a transcript already: open it with --resume
+    IdleTimeout: 10 * time.Minute,
+    LockDir:     dir,
+    Config: client.Config{
+        WorkDir:         workDir,
+        ApprovalTimeout: client.NoTimeout, // a person answers CanUseTool, maybe hours later
+        CanUseTool:      askInTheWebUI,
+        OnEvent:         func(e client.Event) { hub.Publish(sessionID, e) },
+    },
+})
+defer s.Close()
+
+_ = s.Send(ctx, "add a test for the parser") // returns at once; the reply comes on OnEvent
+_ = s.Send(ctx, "and run it")                // sent while the turn runs: steers that turn
+history, _ := s.History(sessions.HistoryOptions{}) // for a UI that connects late
+_ = history
+```
+
+Facts this relies on, checked against CLI 2.1.352 by integration tests:
+
+- A message sent while a turn runs is not queued as a turn of its own: the CLI
+  hands it to the model at the next step, and the turn ends with one result for
+  both (`Event.Steer` marks it).
+- The CLI waits for a `can_use_tool` answer as long as it takes. When
+  `ApprovalTimeout` runs out the SDK answers with a deny (`ApprovalTimeoutMessage`),
+  never an allow, and the turn goes on. If the SDK answered with a protocol error
+  instead, the CLI would turn it into an error tool result and not run the tool.
+- Interrupting a turn while an approval is pending makes the CLI send
+  `control_cancel_request`; the callback's context is then cancelled.
+
+**Hand-over to a terminal.** `s.Release(ctx)` interrupts a running turn, closes the
+process cleanly and drops the session's lock. `cag attach <id>` takes the lock and
+runs `claude --resume <id>` on your terminal; while it runs, `s.Send` returns a
+`*client.HeldError` (`errors.Is(err, client.ErrHeldElsewhere)`) and starts nothing.
+When you exit, the next `Send` (or `s.Reacquire`) resumes the session with your
+terminal turns in it. The lock is advisory: a plain `claude --resume` does not look
+at it. Try it all from stdin with `go run ./examples/chat-host`.
+
 Inline subagents are defined from Go, no `.claude/agents` files:
 
 ```go
@@ -663,6 +713,10 @@ for _, s := range list {
 }
 ```
 
+`sessions.History(path, opts)` returns one session's conversation in order as
+typed messages (user prompts, assistant replies with their tool calls; tool output
+only with `ToolOutput`); `sessions.TranscriptPath(root, workDir, id)` finds the file.
+
 `RunningCommands` finds the shells Claude Code started for Bash calls (macOS:
 `lsof` + `ps`; Linux: `/proc` + `ps`) and returns the agent's command per
 working directory; `sessions.CommandsIn(worktree, running)` narrows it to one
@@ -830,6 +884,7 @@ See [`examples/`](./examples). Run one with `go run ./examples/basic -prompt "Sa
 | `stream` | `RunStream` with a progress callback |
 | `tools` | the agent calling an in-process Go tool |
 | `interactive` | a multi-turn `client` session with memory |
+| `chat-host` | a `client.Session` driven from stdin: async send and steering, approvals you answer, restart after a kill, idle stop, hand-over to `cag attach`, history |
 | `permissions` | a `can_use_tool` allow/deny callback |
 | `hooks` | a `PreToolUse` hook that blocks a command |
 | `agents` | an inline subagent delegated to via Task |

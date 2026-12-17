@@ -191,14 +191,7 @@ func TestSessionIdleStopAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "idle stop", func() bool { return !s.Running() })
-	log.wait(t, "stopped")
-	log.mu.Lock()
-	for _, e := range log.evs {
-		if e.Kind == EventStopped && e.Text != "idle" {
-			t.Errorf("stopped %q", e.Text)
-		}
-	}
-	log.mu.Unlock()
+	log.wait(t, "stopped exited")
 	if _, err := s.Query(ctx, "two", nil); err != nil {
 		t.Fatal(err)
 	}

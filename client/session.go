@@ -55,7 +55,7 @@ type Session struct {
 	emitMu  sync.Mutex
 
 	mu      sync.Mutex
-	pending []Event // EventStarted/EventStopped, emitted once mu is released
+	pending []Event // EventStarted, emitted once mu is released
 	cur     *Client
 	lock    *SessionLock
 	closed  bool
@@ -313,7 +313,7 @@ func (s *Session) stop(ctx context.Context, why string) error {
 			}
 			cancel()
 		}
-		s.later(Event{Kind: EventStopped, Text: why})
+		c.enqueue(Event{Kind: EventStopped, Text: why}) // in order, before EventExited
 		err = c.Close()
 	} else if c != nil {
 		_ = c.Close()
@@ -339,9 +339,6 @@ func (s *Session) armIdle() {
 func (s *Session) armIdleLocked() {
 	d := s.cfg.IdleTimeout
 	if d <= 0 || s.closed {
-		return
-	}
-	if s.closed {
 		return
 	}
 	if s.idle == nil {
@@ -371,6 +368,6 @@ func (s *Session) idleCheck() {
 		return
 	}
 	s.cur = nil
-	s.later(Event{Kind: EventStopped, Text: "idle"})
+	c.enqueue(Event{Kind: EventStopped, Text: "idle"})
 	_ = c.Close()
 }
