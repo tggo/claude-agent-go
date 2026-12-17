@@ -132,7 +132,11 @@ func run(in io.Reader, out io.Writer, dir, id string, existing bool, idle time.D
 			report(say, s.Interrupt(ctx))
 		case "/release":
 			report(say, s.Release(ctx))
-			say("  released: run `cag attach -dir %s %s` in a terminal; /reacquire (or a message) takes it back", dir, s.ID())
+			say("  released. Open it in a terminal:")
+			say("    cd %s && claude --resume %s", dir, s.ID())
+			say("  or, so that this host waits for you (it respects the session lock):")
+			say("    cag attach -dir %s %s", dir, s.ID())
+			say("  /reacquire (or a message) takes it back.")
 		case "/reacquire":
 			report(say, s.Reacquire(ctx))
 		case "/status":

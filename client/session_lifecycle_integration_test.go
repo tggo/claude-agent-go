@@ -168,21 +168,19 @@ func TestSession_HandOverLock(t *testing.T) {
 	}
 }
 
-// TestIntegrationIdleStopResumes: an idle process is stopped and the next
-// Send reopens the same conversation.
-func TestIntegrationIdleStopResumes(t *testing.T) {
+// TestSession_IdleShutdownReopens (scenario S15): with a 5 s idle timeout the
+// process exits after 6 quiet seconds, and the next Send starts it again with
+// --resume under the same id; the agent remembers the earlier turn.
+func TestSession_IdleShutdownReopens(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	s, events := lifecycleSession(t, SessionConfig{IdleTimeout: 2 * time.Second})
+	s, events := lifecycleSession(t, SessionConfig{IdleTimeout: 5 * time.Second})
 	if _, err := s.Query(ctx, "The code word is LYNX-3. Reply with exactly: OK", nil); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for s.Running() && time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-	}
+	time.Sleep(6 * time.Second)
 	if s.Running() {
-		t.Fatal("idle process not stopped")
+		t.Fatal("process still running after 6 idle seconds")
 	}
 	turn, err := s.Query(ctx, "What is the code word? Reply with just the word.", nil)
 	if err != nil {
@@ -192,15 +190,117 @@ func TestIntegrationIdleStopResumes(t *testing.T) {
 		t.Fatalf("after idle stop: %q in %q", turn.Text, turn.SessionID)
 	}
 	var stopped bool
+	var resumed []bool
 	for _, e := range events() {
-		if e.Kind == EventStopped && e.Text == "idle" {
-			stopped = true
-		}
-		if e.Kind == EventExited && e.Err != nil {
-			t.Errorf("idle stop was not a clean exit: %v", e.Err)
+		switch e.Kind {
+		case EventStopped:
+			stopped = stopped || e.Text == "idle"
+		case EventStarted:
+			resumed = append(resumed, e.Resumed)
+		case EventExited:
+			if e.Err != nil {
+				t.Errorf("idle stop was not a clean exit: %v", e.Err)
+			}
 		}
 	}
-	if !stopped {
-		t.Error("no idle stop event")
+	if !stopped || len(resumed) != 2 || resumed[0] || !resumed[1] {
+		t.Errorf("stopped=%v resumed=%v", stopped, resumed)
+	}
+}
+
+// TestSession_SendDuringTurn (scenario S14): Send returns at once also while
+// the agent runs a 20 s command, and the message sent then is answered after
+// that command, in order, with nothing lost. (The CLI folds it into the
+// running turn: it reaches the model at the next step, after the command.)
+func TestSession_SendDuringTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skip("claude binary not on PATH")
+	}
+	var mu sync.Mutex
+	var log []string // one entry per event, in arrival order
+	results := make(chan struct{}, 4)
+	toolStarted := make(chan struct{}, 1)
+	s, err := OpenSession(SessionConfig{Config: Config{
+		Model: "haiku", MaxTurns: 4, WorkDir: t.TempDir(), Env: []string{"CLAUDE_CODE_MAX_RETRIES=0"},
+		OnEvent: func(e Event) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch e.Kind {
+			case EventSent:
+				log = append(log, "sent:"+e.Text[:1])
+			case EventStream:
+				ev := e.Stream
+				switch {
+				case ev.IsResult():
+					log = append(log, "result")
+					results <- struct{}{}
+				case ev.Type == "user" && strings.Contains(string(ev.Message), "tool_result"):
+					log = append(log, "tool_result")
+				case ev.AssistantMessage() != nil:
+					for _, b := range ev.AssistantMessage().Content {
+						switch {
+						case b.Type == "tool_use":
+							log = append(log, "tool_use")
+							select {
+							case toolStarted <- struct{}{}:
+							default:
+							}
+						case b.Type == "text" && strings.Contains(b.Text, "B-ARRIVED"):
+							log = append(log, "answer:B")
+						}
+					}
+				}
+			}
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Send(ctx, "A: run the shell command `sleep 20 && echo first` with the Bash tool, then reply with exactly: DONE-A"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-toolStarted:
+	case <-ctx.Done():
+		t.Fatal("the command never started")
+	}
+	time.Sleep(2 * time.Second) // well inside the 20 s command
+	start := time.Now()
+	if err := s.Send(ctx, "B: also put the word B-ARRIVED in your answer."); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("Send took %v during a turn", d)
+	}
+	// Wait for the turn(s) to end and the B answer to show up.
+	deadline := time.After(2 * time.Minute)
+	for {
+		select {
+		case <-results:
+		case <-deadline:
+			t.Fatal("no result")
+		}
+		mu.Lock()
+		joined := strings.Join(log, " ")
+		mu.Unlock()
+		if strings.Contains(joined, "answer:B") && strings.HasSuffix(joined, "result") && !s.Busy() {
+			break
+		}
+	}
+	mu.Lock()
+	joined := strings.Join(log, " ")
+	mu.Unlock()
+	t.Logf("events: %s", joined)
+	order := []string{"sent:A", "tool_use", "sent:B", "tool_result", "answer:B", "result"}
+	pos := 0
+	for _, want := range order {
+		i := strings.Index(joined[pos:], want)
+		if i < 0 {
+			t.Fatalf("%q missing or out of order in: %s", want, joined)
+		}
+		pos += i + len(want)
 	}
 }

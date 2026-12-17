@@ -126,3 +126,51 @@ func FuzzHistoryLine(f *testing.F) {
 		}
 	})
 }
+
+// TestHistory_OrderedTurns (scenario S16) reads a transcript recorded from
+// examples/chat-host and reduced to its user/assistant lines (thinking text
+// emptied, the work dir renamed): 4 user turns, one Bash call and its result.
+func TestHistory_OrderedTurns(t *testing.T) {
+	path := filepath.Join("testdata", "history", "chat-host.jsonl")
+	msgs, err := History(path, HistoryOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range msgs {
+		s := m.Role + ": " + m.Text
+		for _, c := range m.ToolCalls {
+			s += "[" + c.Name + "]"
+		}
+		if len(m.ToolResults) > 0 {
+			t.Fatalf("tool output without ToolOutput: %+v", m)
+		}
+		got = append(got, s)
+	}
+	want := []string{
+		"user: The code word is OTTER-8. Reply with exactly: OK",
+		"assistant: OK",
+		"user: Use the Bash tool to run exactly: echo hi > f.txt  — then reply DONE",
+		"assistant: [Bash]",
+		"assistant: DONE",
+		"user: What is the code word? Reply with just the word.",
+		"assistant: OTTER-8",
+		"user: Reply with exactly: TERMINAL-WAS-HERE",
+		"assistant: TERMINAL-WAS-HERE",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for i := 1; i < len(msgs); i++ {
+		if msgs[i].Time.Before(msgs[i-1].Time) {
+			t.Errorf("message %d is older than %d", i, i-1)
+		}
+	}
+	withOut, err := History(path, HistoryOptions{ToolOutput: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withOut) != len(msgs)+1 || withOut[4].Role != "tool" || withOut[4].ToolResults[0].ToolUseID != msgs[3].ToolCalls[0].ID {
+		t.Fatalf("with tool output: %+v", withOut)
+	}
+}
