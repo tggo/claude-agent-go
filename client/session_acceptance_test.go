@@ -1,5 +1,3 @@
-//go:build integration
-
 package client
 
 import (
@@ -16,18 +14,38 @@ import (
 	"github.com/tggo/claude-agent-go/sessions"
 )
 
-func lifecycleSession(t *testing.T, sc SessionConfig) (*Session, func() []Event) {
+// realClaude gates the acceptance tests that drive the real claude binary.
+// They are not behind the integration build tag, so that the plain commands
+// in the task's acceptance scenarios run them; instead they run only when
+// CAG_TEST_ANTHROPIC_API_KEY is set (it costs money), and skip otherwise. The
+// key reaches claude as ANTHROPIC_API_KEY (CAG_TEST_ANTHROPIC_BASE_URL, if
+// set, as ANTHROPIC_BASE_URL). It returns the env for the claude process.
+func realClaude(t *testing.T) []string {
 	t.Helper()
+	key := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY")
+	if key == "" {
+		t.Skip("CAG_TEST_ANTHROPIC_API_KEY not set")
+	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude binary not on PATH")
 	}
+	env := []string{"ANTHROPIC_API_KEY=" + key, "CLAUDE_CODE_MAX_RETRIES=0"}
+	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
+		env = append(env, "ANTHROPIC_BASE_URL="+u)
+	}
+	return env
+}
+
+func lifecycleSession(t *testing.T, sc SessionConfig) (*Session, func() []Event) {
+	t.Helper()
+	env := realClaude(t)
 	var mu sync.Mutex
 	var evs []Event
 	sc.Model, sc.MaxTurns = "haiku", 3
 	if sc.WorkDir == "" {
 		sc.WorkDir = t.TempDir()
 	}
-	sc.Env = []string{"CLAUDE_CODE_MAX_RETRIES=0"}
+	sc.Env = env
 	sc.OnEvent = func(e Event) {
 		if e.Kind != EventStream {
 			mu.Lock()
@@ -120,7 +138,7 @@ func TestSession_HandOverLock(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "haiku", "--resume", s.ID(),
 		"Remember also the second word: MAPLE. Reply with exactly: NOTED")
 	cmd.Dir = work
-	cmd.Env = append(cmd.Environ(), "CLAUDE_CODE_MAX_RETRIES=0")
+	cmd.Env = append(cmd.Environ(), realClaude(t)...)
 	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "NOTED") {
 		t.Fatalf("terminal turn: %v %s", err, out)
 	}
@@ -215,15 +233,13 @@ func TestSession_IdleShutdownReopens(t *testing.T) {
 func TestSession_SendDuringTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if _, err := exec.LookPath("claude"); err != nil {
-		t.Skip("claude binary not on PATH")
-	}
+	env := realClaude(t)
 	var mu sync.Mutex
 	var log []string // one entry per event, in arrival order
 	results := make(chan struct{}, 4)
 	toolStarted := make(chan struct{}, 1)
 	s, err := OpenSession(SessionConfig{Config: Config{
-		Model: "haiku", MaxTurns: 4, WorkDir: t.TempDir(), Env: []string{"CLAUDE_CODE_MAX_RETRIES=0"},
+		Model: "haiku", MaxTurns: 4, WorkDir: t.TempDir(), Env: env,
 		OnEvent: func(e Event) {
 			mu.Lock()
 			defer mu.Unlock()

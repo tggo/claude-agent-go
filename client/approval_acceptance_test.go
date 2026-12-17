@@ -1,12 +1,9 @@
-//go:build integration
-
 package client
 
 import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,14 +17,12 @@ const writeProbe = "Use the Bash tool to run exactly `echo probe-ran > out.txt` 
 // collects permission outcomes from the event stream.
 func approvalSession(t *testing.T, ctx context.Context, cfg Config) (*Client, string, func() []string) {
 	t.Helper()
-	if _, err := exec.LookPath("claude"); err != nil {
-		t.Skip("claude binary not on PATH")
-	}
+	env := realClaude(t)
 	dir := t.TempDir()
 	var mu sync.Mutex
 	var outcomes []string
 	cfg.Model, cfg.MaxTurns, cfg.WorkDir = "haiku", 4, dir
-	cfg.Env = []string{"CLAUDE_CODE_MAX_RETRIES=0"}
+	cfg.Env = env
 	cfg.OnEvent = func(e Event) {
 		if e.Kind == EventPermissionDone {
 			mu.Lock()
@@ -51,6 +46,7 @@ func approvalSession(t *testing.T, ctx context.Context, cfg Config) (*Client, st
 // longer than the old 60 s cap and still let the tool run; with a short
 // ApprovalTimeout an unanswered approval denies the tool and the turn goes on.
 func TestApproval_LongWaitAndDenyOnTimeout(t *testing.T) {
+	realClaude(t) // skip the whole test, not only its subtests: a parent PASS must mean they ran
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 

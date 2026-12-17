@@ -85,6 +85,11 @@ go run ./cmd/cag pause ./checkpoints <runID> # pause a run before its next node
   scripts emitting canned JSON / speaking stream-json). Anything needing the
   real binary goes behind `//go:build integration` and `t.Skip`s if `claude` is
   absent.
+  Second allowed gate, for acceptance tests a task names by a plain
+  `go test -run X ./pkg/` command (e.g. `client/*_acceptance_test.go`): no
+  build tag, and the test `t.Skip`s unless `CAG_TEST_ANTHROPIC_API_KEY` is set
+  (the key reaches claude as `ANTHROPIC_API_KEY`). Gate the parent test, not
+  only its subtests, so a PASS always means it ran.
 - Keep infrastructure out of the SDK. New infra hooks = new seams (callbacks,
   interfaces, config), never a hard dependency.
 - Cost is read via `StreamEvent.Cost()` — current CLI emits `total_cost_usd`,
