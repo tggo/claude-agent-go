@@ -22,6 +22,12 @@ const (
 	EventPermission EventKind = "permission"
 	// EventPermissionDone: that request is settled (Permission.Outcome).
 	EventPermissionDone EventKind = "permission_done"
+	// EventStarted: a Session started a claude process (Resumed: with
+	// --resume, else with --session-id).
+	EventStarted EventKind = "started"
+	// EventStopped: a Session is stopping its process on purpose (Text:
+	// "idle", "release" or "close"); EventExited follows.
+	EventStopped EventKind = "stopped"
 	// EventExited: the claude process ended (Err is its exit error, nil on a
 	// clean exit). It is the last event of a Client.
 	EventExited EventKind = "exited"
@@ -40,7 +46,10 @@ type Event struct {
 	// at the next step of the running turn, and that turn ends with one result
 	// for both messages (verified on CLI 2.1.352).
 	Steer bool
-	Err   error // EventExited
+	// Resumed is set on EventStarted when the process continues an existing
+	// transcript (--resume).
+	Resumed bool
+	Err     error // EventExited
 	// Permission is set on EventPermission and EventPermissionDone.
 	Permission *PermissionEvent
 }
@@ -75,6 +84,9 @@ func (c *Client) Send(ctx context.Context, prompt string) error {
 	c.enqueue(Event{Kind: EventSent, Text: prompt, Steer: steer})
 	return nil
 }
+
+// Done is closed when the claude process has exited.
+func (c *Client) Done() <-chan struct{} { return c.done }
 
 // Busy reports whether a turn is running: a message was sent and its result
 // has not arrived yet.
