@@ -41,7 +41,7 @@ func TestHookBuilder(t *testing.T) {
 func TestRunCallbackTimeout(t *testing.T) {
 	c := &Client{cfg: Config{CallbackTimeout: 100 * time.Millisecond}}
 	// A callback that ignores ctx and blocks past the timeout.
-	_, err := c.runCallback(func(ctx context.Context) (map[string]any, error) {
+	_, err := c.runCallback("id", c.cfg.CallbackTimeout, func(ctx context.Context) (map[string]any, error) {
 		time.Sleep(500 * time.Millisecond)
 		return map[string]any{"behavior": "allow"}, nil
 	})
@@ -52,7 +52,7 @@ func TestRunCallbackTimeout(t *testing.T) {
 
 func TestRunCallbackFast(t *testing.T) {
 	c := &Client{cfg: Config{CallbackTimeout: time.Second}}
-	data, err := c.runCallback(func(ctx context.Context) (map[string]any, error) {
+	data, err := c.runCallback("id", c.cfg.CallbackTimeout, func(ctx context.Context) (map[string]any, error) {
 		return map[string]any{"ok": true}, nil
 	})
 	if err != nil || data["ok"] != true {

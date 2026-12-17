@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -10,6 +11,25 @@ import (
 // defaultCallbackTimeout bounds how long a user permission/hook callback may run
 // before the SDK gives up and lets the agent's turn proceed.
 const defaultCallbackTimeout = 60 * time.Second
+
+// NoTimeout, as Config.CallbackTimeout or Config.ApprovalTimeout, lets a
+// callback run until it returns, the CLI withdraws the request, or the
+// session ends.
+const NoTimeout time.Duration = -1
+
+// What the CLI does with the answer to a can_use_tool request (verified on CLI
+// 2.1.352):
+//
+//   - It waits for the answer as long as it takes (a 100 s wait was answered
+//     and the tool ran); the only limit is the SDK's.
+//   - A control_response error is not fatal: the CLI turns it into an error
+//     tool_result ("Tool permission request failed: Error: <message>"), does
+//     not run the tool, and the turn goes on. The SDK sends errors only for
+//     protocol faults; a timed-out approval is answered with a plain deny.
+//   - When the turn is interrupted while an approval is pending, the CLI sends
+//     control_cancel_request with that request_id, rejects the tool itself and
+//     ends the turn. The SDK then cancels the callback's context and writes no
+//     answer.
 
 // This file implements the *incoming* half of the control protocol: requests
 // the CLI sends TO the SDK while a turn is running — tool-permission decisions
@@ -106,6 +126,91 @@ type incomingControlRequest struct {
 	} `json:"request"`
 }
 
+// PermissionEvent describes a tool-permission request on the event stream
+// (EventPermission when the CLI asks, EventPermissionDone when it is settled).
+// A host uses the pair to show a pending approval and take it away again.
+type PermissionEvent struct {
+	RequestID   string
+	ToolName    string
+	ToolUseID   string
+	Description string
+	Input       json.RawMessage
+	// Outcome is set on EventPermissionDone: "allow", "deny", "timeout" (no
+	// answer within ApprovalTimeout, denied), "cancelled" (the CLI withdrew
+	// the request, e.g. on Interrupt) or "error".
+	Outcome string
+	Message string // deny message or error text
+}
+
+// handleControlCancel cancels the callback still running for a request the
+// CLI no longer waits for (it sends control_cancel_request on interrupt).
+func (c *Client) handleControlCancel(line []byte) {
+	var req struct {
+		RequestID string `json:"request_id"`
+	}
+	if json.Unmarshal(line, &req) != nil {
+		return
+	}
+	c.inflightMu.Lock()
+	r := c.inflight[req.RequestID]
+	c.inflightMu.Unlock()
+	if r != nil {
+		r.cancel(errWithdrawn)
+	}
+}
+
+// inflightReq is the context of one incoming control request while it is
+// being answered.
+type inflightReq struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+}
+
+// track registers a control request so a control_cancel_request for it can
+// cancel its callback. The read loop calls it before handing the request to a
+// goroutine, so a cancel that follows at once is never missed. The returned
+// func unregisters it.
+func (c *Client) track(id string) (*inflightReq, func()) {
+	base := c.baseCtx
+	if base == nil {
+		base = context.Background()
+	}
+	c.inflightMu.Lock()
+	defer c.inflightMu.Unlock()
+	if r := c.inflight[id]; r != nil {
+		return r, func() {}
+	}
+	ctx, cancel := context.WithCancelCause(base)
+	r := &inflightReq{ctx, cancel}
+	if c.inflight == nil {
+		c.inflight = map[string]*inflightReq{}
+	}
+	c.inflight[id] = r
+	return r, func() {
+		cancel(nil)
+		c.inflightMu.Lock()
+		delete(c.inflight, id)
+		c.inflightMu.Unlock()
+	}
+}
+
+// startControl registers an incoming control_request and answers it on its own
+// goroutine, so a slow callback does not stall stdout.
+func (c *Client) startControl(line []byte) {
+	var probe struct {
+		RequestID string `json:"request_id"`
+	}
+	_ = json.Unmarshal(line, &probe)
+	_, done := c.track(probe.RequestID)
+	go func() {
+		defer done()
+		c.handleControlRequest(line)
+	}()
+}
+
+// errWithdrawn is the cancel cause of a callback whose request the CLI withdrew.
+var errWithdrawn = errStr2("the CLI withdrew the request")
+
 // handleControlRequest dispatches an incoming control_request to the configured
 // permission or hook callback and writes the control_response. Unknown or
 // unhandled subtypes get an error response so the CLI does not hang.
@@ -115,7 +220,36 @@ func (c *Client) handleControlRequest(line []byte) {
 		return
 	}
 
+	isPerm := req.Request.Subtype == "can_use_tool"
+	var pe PermissionEvent
+	if isPerm {
+		pe = PermissionEvent{
+			RequestID: req.RequestID, ToolName: req.Request.ToolName, ToolUseID: req.Request.ToolUseID,
+			Description: req.Request.Description, Input: req.Request.Input,
+		}
+		c.emitPermission(EventPermission, pe)
+	}
+
 	data, err := c.dispatchControl(req)
+	if isPerm {
+		switch {
+		case errors.Is(err, errWithdrawn):
+			pe.Outcome = "cancelled"
+		case err != nil:
+			pe.Outcome, pe.Message = "error", err.Error()
+		default:
+			pe.Outcome, _ = data["behavior"].(string)
+			pe.Message, _ = data["message"].(string)
+			if _, ok := data[timedOutKey]; ok {
+				pe.Outcome = "timeout"
+				delete(data, timedOutKey)
+			}
+		}
+		c.emitPermission(EventPermissionDone, pe)
+	}
+	if errors.Is(err, errWithdrawn) {
+		return // nobody waits for an answer any more
+	}
 	if err != nil {
 		c.writeControlError(req.RequestID, err.Error())
 		return
@@ -127,7 +261,7 @@ func (c *Client) dispatchControl(req incomingControlRequest) (map[string]any, er
 	switch req.Request.Subtype {
 	case "can_use_tool":
 		if req.Request.ToolName == askUserToolName && c.cfg.OnAskUser != nil {
-			return c.runCallback(func(ctx context.Context) (map[string]any, error) {
+			return c.runApproval(req, func(ctx context.Context) (map[string]any, error) {
 				return c.answerAskUser(ctx, req.Request.Input), nil
 			})
 		}
@@ -140,7 +274,7 @@ func (c *Client) dispatchControl(req incomingControlRequest) (map[string]any, er
 			}
 			return nil, errNoPermissionCallback
 		}
-		return c.runCallback(func(ctx context.Context) (data map[string]any, _ error) {
+		return c.runApproval(req, func(ctx context.Context) (data map[string]any, _ error) {
 			defer func() {
 				if p := recover(); p != nil {
 					data = Deny(fmt.Sprintf("permission callback panicked: %v", p)).toResponseData(req.Request.Input)
@@ -165,7 +299,7 @@ func (c *Client) dispatchControl(req incomingControlRequest) (map[string]any, er
 		if cb == nil {
 			return nil, errNoHookCallback
 		}
-		return c.runCallback(func(ctx context.Context) (map[string]any, error) {
+		return c.runCallback(req.RequestID, c.cfg.CallbackTimeout, func(ctx context.Context) (map[string]any, error) {
 			out, err := cb(ctx, req.Request.Input, req.Request.ToolUseID)
 			if err != nil {
 				return nil, err
@@ -178,17 +312,54 @@ func (c *Client) dispatchControl(req incomingControlRequest) (map[string]any, er
 	}
 }
 
-// runCallback runs a user permission/hook callback with a bound timeout, so a
-// hung callback can't stall the agent's turn forever. On timeout it returns an
-// error (delivered to the CLI as a control_response error, letting the turn
-// proceed); the callback goroutine is abandoned.
-func (c *Client) runCallback(fn func(context.Context) (map[string]any, error)) (map[string]any, error) {
-	d := c.cfg.CallbackTimeout
-	if d <= 0 {
+// timedOutKey marks an approval answer as the timeout deny, for the event.
+const timedOutKey = "\x00timedOut"
+
+// runApproval runs a CanUseTool / OnAskUser callback under ApprovalTimeout.
+// When the time runs out the call is denied with ApprovalTimeoutMessage: an
+// approval never lets a tool through by default.
+func (c *Client) runApproval(req incomingControlRequest, fn func(context.Context) (map[string]any, error)) (map[string]any, error) {
+	d := c.cfg.ApprovalTimeout
+	if d == 0 {
+		d = c.cfg.CallbackTimeout
+	}
+	data, err := c.runCallback(req.RequestID, d, fn)
+	var te *timeoutError
+	if errors.As(err, &te) {
+		msg := c.cfg.ApprovalTimeoutMessage
+		if msg == "" {
+			msg = fmt.Sprintf("no answer to the permission request within %v; the tool call was denied", te.d)
+		}
+		data = Deny(msg).toResponseData(req.Request.Input)
+		data[timedOutKey] = true
+		return data, nil
+	}
+	return data, err
+}
+
+type timeoutError struct{ d time.Duration }
+
+func (e *timeoutError) Error() string { return fmt.Sprintf("callback timed out after %v", e.d) }
+
+// runCallback runs a user permission/hook callback, bounded by d (0 = the
+// default 60s, NoTimeout = no bound), so a hung callback can't stall the
+// agent's turn forever. On timeout it returns a *timeoutError; the callback's
+// context is cancelled and its goroutine abandoned. The callback's context is
+// also cancelled when the CLI withdraws the request (errWithdrawn) or the
+// session ends.
+func (c *Client) runCallback(id string, d time.Duration, fn func(context.Context) (map[string]any, error)) (map[string]any, error) {
+	if d == 0 {
 		d = defaultCallbackTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), d)
-	defer cancel()
+	r, done := c.track(id)
+	defer done()
+	ctx, cancel := r.ctx, r.cancel
+	var timeout <-chan time.Time
+	if d > 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		timeout = t.C
+	}
 
 	type result struct {
 		data map[string]any
@@ -208,8 +379,14 @@ func (c *Client) runCallback(fn func(context.Context) (map[string]any, error)) (
 	}()
 
 	select {
+	case <-timeout:
+		cancel(&timeoutError{d})
+		return nil, &timeoutError{d}
 	case <-ctx.Done():
-		return nil, fmt.Errorf("callback timed out after %v", d)
+		if cause := context.Cause(ctx); errors.Is(cause, errWithdrawn) {
+			return nil, errWithdrawn
+		}
+		return nil, fmt.Errorf("session ended while the callback ran")
 	case r := <-ch:
 		return r.data, r.err
 	}

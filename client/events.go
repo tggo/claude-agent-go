@@ -17,6 +17,11 @@ const (
 	// EventStream: a line the CLI wrote (Stream). A turn ends with the line
 	// for which Stream.IsResult() is true.
 	EventStream EventKind = "stream"
+	// EventPermission: the CLI asks whether a tool may run (Permission); the
+	// CanUseTool / OnAskUser callback is running now.
+	EventPermission EventKind = "permission"
+	// EventPermissionDone: that request is settled (Permission.Outcome).
+	EventPermissionDone EventKind = "permission_done"
 	// EventExited: the claude process ended (Err is its exit error, nil on a
 	// clean exit). It is the last event of a Client.
 	EventExited EventKind = "exited"
@@ -36,6 +41,15 @@ type Event struct {
 	// for both messages (verified on CLI 2.1.352).
 	Steer bool
 	Err   error // EventExited
+	// Permission is set on EventPermission and EventPermissionDone.
+	Permission *PermissionEvent
+}
+
+func (c *Client) emitPermission(kind EventKind, pe PermissionEvent) {
+	if c.qcond == nil { // a bare Client in unit tests has no event queue
+		return
+	}
+	c.enqueue(Event{Kind: kind, Permission: &pe})
 }
 
 // Send writes a user message and returns without waiting for the reply. The

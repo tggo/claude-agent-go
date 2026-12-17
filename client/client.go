@@ -89,10 +89,24 @@ type Config struct {
 	// waits for its acknowledgement (default 30s).
 	ControlTimeout time.Duration
 
-	// CallbackTimeout bounds how long a CanUseTool / hook callback may run
-	// before the SDK abandons it and lets the turn proceed (default 60s). A
-	// hung callback would otherwise stall the agent indefinitely.
+	// CallbackTimeout bounds how long a hook callback may run before the SDK
+	// abandons it and answers the CLI with an error (default 60s; NoTimeout
+	// for no bound). It also bounds CanUseTool / OnAskUser unless
+	// ApprovalTimeout is set. A hung callback would otherwise stall the agent.
 	CallbackTimeout time.Duration
+
+	// ApprovalTimeout bounds how long CanUseTool / OnAskUser may take to
+	// answer, e.g. while a person decides in a remote UI. 0 means
+	// CallbackTimeout; NoTimeout waits until the callback returns, the CLI
+	// withdraws the request (Interrupt) or the session ends. When it runs out
+	// the tool call is denied with ApprovalTimeoutMessage and the turn goes
+	// on; it is never allowed by default. The callback's ctx is cancelled.
+	ApprovalTimeout time.Duration
+
+	// ApprovalTimeoutMessage is the deny message the model sees when an
+	// approval times out (default: "no answer to the permission request
+	// within <d>; the tool call was denied").
+	ApprovalTimeoutMessage string
 
 	// CanUseTool, when set, is invoked for every tool call the agent attempts,
 	// to allow/deny it (the can_use_tool control callback). Setting it switches
@@ -192,6 +206,14 @@ type Client struct {
 
 	hookCallbacks map[string]HookCallback // callback_id -> callback
 
+	// baseCtx is the parent of every callback's context; cancelled by Close
+	// and when the process ends. inflight cancels one callback whose request
+	// the CLI withdrew (control_cancel_request).
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	inflightMu sync.Mutex
+	inflight   map[string]*inflightReq
+
 	waitOnce sync.Once
 	waitErr  error
 	done     chan struct{}
@@ -269,6 +291,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		closing:       make(chan struct{}),
 	}
 	c.qcond = sync.NewCond(&c.qmu)
+	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 
 	go c.pump()
 	go c.readLoop(stdout)
@@ -400,10 +423,14 @@ func (c *Client) readLoop(stdout io.Reader) {
 			c.routeControlResponse(cp)
 			continue
 		}
+		if probe.Type == "control_cancel_request" {
+			c.handleControlCancel(cp)
+			continue
+		}
 		if probe.Type == "control_request" {
 			// CLI is asking us to decide something (permission/hook). Handle
 			// off the read loop so a slow callback doesn't stall stdout.
-			go c.handleControlRequest(cp)
+			c.startControl(cp)
 			continue
 		}
 		if ev := claudecli.ParseStreamLine(cp); ev != nil {
@@ -416,6 +443,7 @@ func (c *Client) readLoop(stdout io.Reader) {
 	werr := c.proc.Wait()
 	c.waitOnce.Do(func() { c.waitErr = werr })
 	c.failPending(fmt.Errorf("process ended"))
+	c.baseCancel()
 	c.busy.Store(false)
 	c.enqueue(Event{Kind: EventExited, Err: c.exitErr()})
 	c.qmu.Lock()
@@ -575,6 +603,7 @@ func (c *Client) Close() error {
 		return nil
 	}
 	close(c.closing)
+	c.baseCancel()
 	_ = c.stdin.Close()
 
 	select {

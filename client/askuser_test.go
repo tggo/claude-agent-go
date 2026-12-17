@@ -114,9 +114,10 @@ func TestAskUserTimeout(t *testing.T) {
 			return nil, ctx.Err()
 		},
 	}}
-	_, err := c.dispatchControl(askReq("AskUserQuestion", askInput))
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Errorf("err = %v", err)
+	// A timed-out approval is an explicit deny, not a protocol error.
+	data, err := c.dispatchControl(askReq("AskUserQuestion", askInput))
+	if err != nil || data["behavior"] != "deny" || !strings.Contains(data["message"].(string), "no answer") {
+		t.Errorf("data = %v, err = %v", data, err)
 	}
 }
 

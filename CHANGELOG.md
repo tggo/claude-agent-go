@@ -12,9 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `client.Config`: `SessionID` (`--session-id`), `Resume` (`--resume`) and `ForkSession` (`--fork-session`). A host can start a session under an id it chose and reopen it after its own restart. `client.NewSessionID()` makes a UUID; `New` rejects a non-UUID id, `ForkSession` without `Resume`, and `SessionID` with `Resume` without a fork.
 - `client.Client.Send`: writes a user message and returns at once. Sent while a turn runs, the message is not queued as a turn of its own: the CLI hands it to the model at the next step of that turn, which ends with one result for both (checked on CLI 2.1.352). `Busy()` says whether a turn is running.
 - `client.Config.OnEvent`: one ordered stream of `client.Event` for the whole life of the process (`EventSent`, `EventStream` for every CLI line, `EventExited`), also between turns.
+- `client.Config.ApprovalTimeout` and `ApprovalTimeoutMessage`: how long `CanUseTool` / `OnAskUser` may take, e.g. while a person decides in a remote UI. `client.NoTimeout` waits without a bound (also for `CallbackTimeout`). The CLI itself waits for an approval as long as it takes (a 100 s wait was answered and the tool ran).
+- `client.EventPermission` / `EventPermissionDone` with a `PermissionEvent` (tool, input, outcome `allow`/`deny`/`timeout`/`cancelled`/`error`), so a host can show a pending approval and take it away.
+- A `control_cancel_request` from the CLI (sent when a turn is interrupted while an approval is pending) cancels that callback's context; no answer is written.
 
 ### Changed
 - `client.Client.Query` is `Send` plus a wait for the next result. Lines that arrive between two `Query` calls no longer land in the next `Turn.Events`; they go to `OnEvent` only.
+- A `CanUseTool` / `OnAskUser` callback that runs out of time is now answered with a deny (`ApprovalTimeoutMessage`) instead of a control-protocol error. The tool did not run before either (the CLI turns an error into an error tool_result), but the model now sees a plain deny reason. Callback contexts are cancelled when the session closes or the process ends.
 
 ## [0.11.1] - 2026-12-13
 
