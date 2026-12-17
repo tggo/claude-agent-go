@@ -47,6 +47,7 @@ Module: `github.com/tggo/claude-agent-go` · Go 1.27.
 | `examples/` | Runnable demos, incl. `pipeline`, `pizza` (durable `-store`/`-recover`), `artifacts`, `pgstore` (Postgres `CheckpointStore`), `babysitter` (graphweb babysitter panel with a scripted agent), `router` (classifier + workflow subgraphs + graphweb board). |
 | `internal/trace` | HTML rendering for `cag trace`. |
 | `internal/procgroup` | Cross-platform process-group setup/kill. |
+| `internal/fakeapi` | Fake Anthropic Messages API (streaming + not) for tests that run the real `claude` with no model: `Start(t, Script)`, `Server.Env(home)`, `Request.Last/Has`. |
 | `internal/readmetest` | Parses every ```` ```go ```` fence of README.md; keep it green when editing the README. |
 
 ## Commands
@@ -85,11 +86,14 @@ go run ./cmd/cag pause ./checkpoints <runID> # pause a run before its next node
   scripts emitting canned JSON / speaking stream-json). Anything needing the
   real binary goes behind `//go:build integration` and `t.Skip`s if `claude` is
   absent.
-  Second allowed gate, for acceptance tests a task names by a plain
-  `go test -run X ./pkg/` command (e.g. `client/*_acceptance_test.go`): no
-  build tag, and the test `t.Skip`s unless `CAG_TEST_ANTHROPIC_API_KEY` is set
-  (the key reaches claude as `ANTHROPIC_API_KEY`). Gate the parent test, not
-  only its subtests, so a PASS always means it ran.
+  Acceptance tests a task names by a plain `go test -run X ./pkg/` command
+  (`client/*_acceptance_test.go`) run the **real claude binary against a fake
+  Anthropic API** (`internal/fakeapi`: an httptest Messages API whose script
+  plays the model, plus a fresh HOME). No build tag, no key, no request leaves
+  the machine; they skip only if `claude` is not on PATH, and fail if claude
+  never reached the fake (traffic went elsewhere). Gate the parent test, not
+  only its subtests. Never pick a fixed port for a fake: this session's own
+  API proxy may sit on it (`ANTHROPIC_BASE_URL`).
 - Keep infrastructure out of the SDK. New infra hooks = new seams (callbacks,
   interfaces, config), never a hard dependency.
 - Cost is read via `StreamEvent.Cost()` — current CLI emits `total_cost_usd`,

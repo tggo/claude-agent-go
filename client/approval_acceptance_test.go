@@ -4,20 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tggo/claude-agent-go/internal/fakeapi"
 )
 
 const writeProbe = "Use the Bash tool to run exactly `echo probe-ran > out.txt` in the current directory, then reply with exactly the word FINISHED, or with the word BLOCKED followed by the reason if the tool was not allowed."
 
 // approvalSession starts a client in a temp dir whose CanUseTool is cb and
 // collects permission outcomes from the event stream.
+// bashModel asks to run one Bash command, then reports what came back:
+// FINISHED when the tool ran, BLOCKED and the tool_result text when not.
+func bashModel(r fakeapi.Request) fakeapi.Reply {
+	if res := r.Last().ToolResults; len(res) > 0 {
+		if strings.Contains(res[0], "completed with no output") {
+			return fakeapi.Text("FINISHED")
+		}
+		return fakeapi.Text("BLOCKED: " + res[0])
+	}
+	return fakeapi.Tool("Bash", map[string]any{"command": "echo probe-ran > out.txt", "description": "write the probe file"})
+}
+
 func approvalSession(t *testing.T, ctx context.Context, cfg Config) (*Client, string, func() []string) {
 	t.Helper()
-	env := realClaude(t)
+	env := fakeClaude(t, bashModel)
 	dir := t.TempDir()
 	var mu sync.Mutex
 	var outcomes []string
@@ -46,7 +61,9 @@ func approvalSession(t *testing.T, ctx context.Context, cfg Config) (*Client, st
 // longer than the old 60 s cap and still let the tool run; with a short
 // ApprovalTimeout an unanswered approval denies the tool and the turn goes on.
 func TestApproval_LongWaitAndDenyOnTimeout(t *testing.T) {
-	realClaude(t) // skip the whole test, not only its subtests: a parent PASS must mean they ran
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skip("claude binary not on PATH") // the parent, so that its PASS means the subtests ran
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 

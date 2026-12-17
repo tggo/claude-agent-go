@@ -6,39 +6,90 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/tggo/claude-agent-go/internal/fakeapi"
 	"github.com/tggo/claude-agent-go/sessions"
 )
 
-// realClaude gates the acceptance tests that drive the real claude binary.
-// They are not behind the integration build tag, so that the plain commands
-// in the task's acceptance scenarios run them; instead they run only when
-// CAG_TEST_ANTHROPIC_API_KEY is set (it costs money), and skip otherwise. The
-// key reaches claude as ANTHROPIC_API_KEY (CAG_TEST_ANTHROPIC_BASE_URL, if
-// set, as ANTHROPIC_BASE_URL). It returns the env for the claude process.
-func realClaude(t *testing.T) []string {
+// fakeClaude gates and sets up the acceptance tests. They drive the real
+// claude binary, but against a fake Anthropic API (internal/fakeapi) whose
+// script plays the model, in a fresh HOME: no request leaves the machine and
+// nothing is billed. They skip only when claude is not on PATH. HOME is also
+// set for this test process, so ProjectDir and History look where the CLI
+// writes. It returns the env for the claude process.
+func fakeClaude(t *testing.T, script fakeapi.Script) []string {
 	t.Helper()
-	key := os.Getenv("CAG_TEST_ANTHROPIC_API_KEY")
-	if key == "" {
-		t.Skip("CAG_TEST_ANTHROPIC_API_KEY not set")
-	}
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude binary not on PATH")
 	}
-	env := []string{"ANTHROPIC_API_KEY=" + key, "CLAUDE_CODE_MAX_RETRIES=0"}
-	if u := os.Getenv("CAG_TEST_ANTHROPIC_BASE_URL"); u != "" {
-		env = append(env, "ANTHROPIC_BASE_URL="+u)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv := fakeapi.Start(t, script)
+	t.Cleanup(func() {
+		// If the model answered but the fake API saw nothing, claude talked
+		// to something else: fail loudly rather than pass on a real model.
+		if len(srv.Requests()) == 0 {
+			t.Error("claude never reached the fake API")
+		}
+	})
+	return srv.Env(home)
+}
+
+func hasToolResult(r fakeapi.Request) bool {
+	for _, m := range r.Messages {
+		if len(m.ToolResults) > 0 {
+			return true
+		}
 	}
-	return env
+	return false
+}
+
+var (
+	codeWordRe   = regexp.MustCompile(`code word is ([A-Z]+-[0-9]+)`)
+	secondWordRe = regexp.MustCompile(`second word: ([A-Z]+)`)
+	exactlyRe    = regexp.MustCompile(`Reply with exactly: ([A-Z-]+)`)
+)
+
+// memoryModel is a model that answers only from what the CLI sent it: a
+// question about the code word is answered right only if the conversation
+// that reached the API still holds it (after a kill, an idle stop, a
+// terminal turn).
+func memoryModel(r fakeapi.Request) fakeapi.Reply {
+	var all string
+	for _, m := range r.Messages {
+		all += m.Text + "\n"
+	}
+	last := r.Last().Text
+	find := func(re *regexp.Regexp) string {
+		if m := re.FindAllStringSubmatch(all, -1); len(m) > 0 {
+			return m[len(m)-1][1]
+		}
+		return "UNKNOWN"
+	}
+	switch {
+	case strings.Contains(last, "What are the two words"):
+		return fakeapi.Text(find(codeWordRe) + " " + find(secondWordRe))
+	case strings.Contains(last, "What is the code word"), strings.Contains(last, "Repeat the code word"):
+		return fakeapi.Text(find(codeWordRe))
+	}
+	if m := exactlyRe.FindStringSubmatch(last); m != nil {
+		return fakeapi.Text(m[1])
+	}
+	return fakeapi.Text("OK")
 }
 
 func lifecycleSession(t *testing.T, sc SessionConfig) (*Session, func() []Event) {
 	t.Helper()
-	env := realClaude(t)
+	return sessionWithEnv(t, sc, fakeClaude(t, memoryModel))
+}
+
+func sessionWithEnv(t *testing.T, sc SessionConfig, env []string) (*Session, func() []Event) {
+	t.Helper()
 	var mu sync.Mutex
 	var evs []Event
 	sc.Model, sc.MaxTurns = "haiku", 3
@@ -117,12 +168,13 @@ func TestSession_ResumeAfterKill(t *testing.T) {
 func TestSession_HandOverLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
+	env := fakeClaude(t, memoryModel) // sets HOME first: ProjectDir depends on it
 	work := t.TempDir()
 	lockDir, err := ProjectDir(work)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, _ := lifecycleSession(t, SessionConfig{WorkDir: work, LockDir: lockDir})
+	s, _ := sessionWithEnv(t, SessionConfig{WorkDir: work, LockDir: lockDir}, env)
 	if _, err := s.Query(ctx, "The code word is HERON-5. Reply with exactly: OK", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +190,7 @@ func TestSession_HandOverLock(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "claude", "-p", "--model", "haiku", "--resume", s.ID(),
 		"Remember also the second word: MAPLE. Reply with exactly: NOTED")
 	cmd.Dir = work
-	cmd.Env = append(cmd.Environ(), realClaude(t)...)
+	cmd.Env = append(cmd.Environ(), env...)
 	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "NOTED") {
 		t.Fatalf("terminal turn: %v %s", err, out)
 	}
@@ -233,7 +285,18 @@ func TestSession_IdleShutdownReopens(t *testing.T) {
 func TestSession_SendDuringTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	env := realClaude(t)
+	// The model runs a 20 s command, and its next request (the one carrying
+	// the command's result) is answered with B-ARRIVED only if the message
+	// sent meanwhile reached it.
+	env := fakeClaude(t, func(r fakeapi.Request) fakeapi.Reply {
+		if len(r.Last().ToolResults) == 0 && !hasToolResult(r) {
+			return fakeapi.Tool("Bash", map[string]any{"command": "sleep 20 && echo first"})
+		}
+		if r.Has("B-ARRIVED") {
+			return fakeapi.Text("DONE-A B-ARRIVED")
+		}
+		return fakeapi.Text("DONE-A")
+	})
 	var mu sync.Mutex
 	var log []string // one entry per event, in arrival order
 	results := make(chan struct{}, 4)
