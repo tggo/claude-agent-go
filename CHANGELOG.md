@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `gateway.Config.PublicOnly` (env `GATEWAY_PUBLIC_ONLY=1` for `cag-gateway`, `DockerSandbox.GatewayPublicOnly`, `AppleSandbox.GatewayPublicOnly`): the gateway refuses to connect to an address that is not on the public internet (loopback, private, link-local, CGNAT, reserved, NAT64, 6to4). The check is the dialer's `Control`, on the address actually dialled, for route upstreams and CONNECT tunnels, so a host name that resolves to an internal address after it was configured (DNS rebinding) gets nowhere. TCP forwards are not affected. Off by default. Route upstreams now use the gateway's own transport, not `http.DefaultTransport`. With `PublicOnly` on, route upstreams are reached directly and never through `HTTP_PROXY`/`HTTPS_PROXY`: through a proxy the dial goes to the proxy, so the check would see the proxy's address and not the target's. CONNECT tunnels never used a proxy. Without `PublicOnly` the proxy environment is honoured as before. Rebuild the gateway image to use it.
+- `client.Config`: `SessionID` (`--session-id`), `Resume` (`--resume`) and `ForkSession` (`--fork-session`). A host can start a session under an id it chose and reopen it after its own restart. `client.NewSessionID()` makes a UUID; `New` rejects a non-UUID id, `ForkSession` without `Resume`, and `SessionID` with `Resume` without a fork.
 
 ## [0.11.1] - 2026-12-13
 

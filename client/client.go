@@ -60,6 +60,22 @@ type Config struct {
 	ExtraArgs       []string            // verbatim passthrough
 	StartTimeout    time.Duration       // bound on process startup (default 30s)
 
+	// SessionID starts a new session under this id (--session-id). It must be
+	// a UUID; NewSessionID makes one. A host that picks the id up front can
+	// reopen the session later with Resume, after its own restart.
+	SessionID string
+
+	// Resume reopens an existing session by id (--resume): the conversation
+	// so far is loaded and the next turn continues it. Set either SessionID
+	// or Resume, not both, unless ForkSession is set.
+	Resume string
+
+	// ForkSession, with Resume, continues the old conversation under a new
+	// session id (--fork-session) and leaves the old transcript as it was.
+	// The new id is SessionID when set, otherwise one the CLI picks (read it
+	// from Turn.SessionID).
+	ForkSession bool
+
 	// IncludePartialMessages enables token-level streaming
 	// (--include-partial-messages): Query's onEvent additionally receives
 	// "stream_event" lines whose TextDelta()/ThinkingDelta() carry increments.
@@ -189,6 +205,9 @@ const (
 
 // New starts a Claude CLI process in interactive stream-json mode.
 func New(ctx context.Context, cfg Config) (*Client, error) {
+	if err := cfg.checkSession(); err != nil {
+		return nil, err
+	}
 	applyClientDefaults(&cfg)
 
 	args := buildClientArgs(cfg)
@@ -318,6 +337,15 @@ func buildClientArgs(cfg Config) []string {
 	if cfg.routesPermissions() {
 		// Route tool-permission prompts to us over the control protocol.
 		args = append(args, "--permission-prompt-tool", "stdio")
+	}
+	if cfg.Resume != "" {
+		args = append(args, "--resume", cfg.Resume)
+		if cfg.ForkSession {
+			args = append(args, "--fork-session")
+		}
+	}
+	if cfg.SessionID != "" {
+		args = append(args, "--session-id", cfg.SessionID)
 	}
 	if cfg.MCPConfigPath != "" {
 		args = append(args, "--mcp-config", cfg.MCPConfigPath)
