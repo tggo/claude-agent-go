@@ -140,6 +140,13 @@ type Config struct {
 	// way; see Close.)
 	StderrFunc func(line string)
 
+	// OnEvent, when set, receives every Event of the session in order: each
+	// line the CLI writes, each message sent, and the process exit, for the
+	// whole life of the process, not only during a Query. It is the seam for a
+	// host that streams a session to a UI. It runs on one goroutine of the
+	// client, which also feeds Query: keep it quick (copy and return).
+	OnEvent func(Event)
+
 	Logger *slog.Logger
 }
 
@@ -167,7 +174,13 @@ type Client struct {
 	proc       transport.Process
 	stdin      io.WriteCloser
 	stderrTail *tailBuffer
-	events     chan *claudecli.StreamEvent
+
+	busy atomic.Bool // a turn is running (see Busy)
+
+	// waiter is the Query that wants this turn's stream events, if any.
+	waiterMu sync.Mutex
+	waiter   *turnWaiter
+	pumped   chan struct{} // closed when pump has delivered the last event
 
 	writeMu sync.Mutex // serializes writes to stdin
 	queryMu sync.Mutex // single-flight Query
@@ -186,11 +199,11 @@ type Client struct {
 	closed   atomic.Bool
 
 	// The read loop never blocks on a consumer: it appends to q and pump
-	// forwards to events. An abandoned Query therefore cannot stall stdout,
-	// and the process can always be reaped.
+	// hands each event to OnEvent and to a waiting Query. An abandoned Query
+	// therefore cannot stall stdout, and the process can always be reaped.
 	qmu   sync.Mutex
 	qcond *sync.Cond
-	q     []*claudecli.StreamEvent
+	q     []Event
 	qeof  bool
 	runID string // remote-teardown tag; "" for transports without Terminator
 }
@@ -249,7 +262,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		runID:         runID,
 		stdin:         stdin,
 		stderrTail:    stderrTail,
-		events:        make(chan *claudecli.StreamEvent, 64),
+		pumped:        make(chan struct{}),
 		pending:       make(map[string]chan *controlResponse),
 		hookCallbacks: make(map[string]HookCallback),
 		done:          make(chan struct{}),
@@ -394,12 +407,17 @@ func (c *Client) readLoop(stdout io.Reader) {
 			continue
 		}
 		if ev := claudecli.ParseStreamLine(cp); ev != nil {
-			c.enqueue(ev)
+			if ev.IsResult() {
+				c.busy.Store(false)
+			}
+			c.enqueue(Event{Kind: EventStream, Stream: ev})
 		}
 	}
 	werr := c.proc.Wait()
 	c.waitOnce.Do(func() { c.waitErr = werr })
 	c.failPending(fmt.Errorf("process ended"))
+	c.busy.Store(false)
+	c.enqueue(Event{Kind: EventExited, Err: c.exitErr()})
 	c.qmu.Lock()
 	c.qeof = true
 	c.qcond.Signal()
@@ -407,17 +425,27 @@ func (c *Client) readLoop(stdout io.Reader) {
 	close(c.done)
 }
 
-func (c *Client) enqueue(ev *claudecli.StreamEvent) {
+func (c *Client) enqueue(ev Event) {
+	if ev.Time.IsZero() {
+		ev.Time = time.Now()
+	}
 	c.qmu.Lock()
 	c.q = append(c.q, ev)
 	c.qcond.Signal()
 	c.qmu.Unlock()
 }
 
-// pump forwards queued events to c.events in order and closes c.events once
-// the read loop has ended and the queue is drained. After Close starts it
-// drops events nobody will read.
+// turnWaiter is a Query waiting for the stream events of its turn.
+type turnWaiter struct {
+	ch   chan *claudecli.StreamEvent
+	gone chan struct{} // closed when the Query returns
+}
+
+// pump hands queued events, in order, to OnEvent and to the waiting Query,
+// and closes c.pumped once the read loop has ended and the queue is drained.
+// Stream events that arrive while no Query waits go to OnEvent only.
 func (c *Client) pump() {
+	defer close(c.pumped)
 	for {
 		c.qmu.Lock()
 		for len(c.q) == 0 && !c.qeof {
@@ -425,15 +453,27 @@ func (c *Client) pump() {
 		}
 		if len(c.q) == 0 {
 			c.qmu.Unlock()
-			close(c.events)
 			return
 		}
 		ev := c.q[0]
-		c.q[0] = nil
+		c.q[0] = Event{}
 		c.q = c.q[1:]
 		c.qmu.Unlock()
+		if c.cfg.OnEvent != nil {
+			c.cfg.OnEvent(ev)
+		}
+		if ev.Kind != EventStream {
+			continue
+		}
+		c.waiterMu.Lock()
+		w := c.waiter
+		c.waiterMu.Unlock()
+		if w == nil {
+			continue
+		}
 		select {
-		case c.events <- ev:
+		case w.ch <- ev.Stream:
+		case <-w.gone:
 		case <-c.closing:
 		}
 	}
@@ -463,10 +503,14 @@ func (c *Client) writeLine(v any) error {
 	return nil
 }
 
-// Query sends a user turn and blocks until the turn's result event, returning
-// the accumulated Turn. onEvent, if non-nil, is called for every stream event
-// of this turn (assistant deltas, system, result) as they arrive — the seam for
-// live UI or heartbeats. Concurrent Query calls are serialized.
+// Query sends a user turn (as Send does) and blocks until the next result
+// event, returning the accumulated Turn. onEvent, if non-nil, is called for
+// every stream event of this turn (assistant deltas, system, result) as they
+// arrive — the seam for live UI or heartbeats. Concurrent Query calls are
+// serialized. If a turn started by Send is still running, the CLI folds this
+// prompt into it (see Event.Steer) and Query returns at that turn's result.
+// Events that arrive between Query calls are not part of any Turn; see
+// Config.OnEvent.
 func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecli.StreamEvent)) (*Turn, error) {
 	c.queryMu.Lock()
 	defer c.queryMu.Unlock()
@@ -475,10 +519,18 @@ func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecl
 		return nil, fmt.Errorf("client is closed")
 	}
 
-	if err := c.writeLine(userMessage{
-		Type:    "user",
-		Message: userMessageBody{Role: "user", Content: prompt},
-	}); err != nil {
+	w := &turnWaiter{ch: make(chan *claudecli.StreamEvent), gone: make(chan struct{})}
+	c.waiterMu.Lock()
+	c.waiter = w
+	c.waiterMu.Unlock()
+	defer func() {
+		c.waiterMu.Lock()
+		c.waiter = nil
+		c.waiterMu.Unlock()
+		close(w.gone)
+	}()
+
+	if err := c.Send(ctx, prompt); err != nil {
 		return nil, err
 	}
 
@@ -487,10 +539,9 @@ func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecl
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case ev, ok := <-c.events:
-			if !ok {
-				return nil, fmt.Errorf("claude process ended before result: %w", c.exitErr())
-			}
+		case <-c.pumped:
+			return nil, fmt.Errorf("claude process ended before result: %w", c.exitErr())
+		case ev := <-w.ch:
 			turn.Events = append(turn.Events, *ev)
 			if onEvent != nil {
 				onEvent(*ev)

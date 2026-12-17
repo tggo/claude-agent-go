@@ -71,3 +71,55 @@ func TestIntegrationSessionIDResumeFork(t *testing.T) {
 		t.Fatalf("fork turn = %q in %q, want the code word in %q", t3.Text, t3.SessionID, forkID)
 	}
 }
+
+// TestIntegrationSteer checks what Event.Steer documents: a message sent while
+// a turn runs is folded into that turn by the CLI, which then ends with one
+// result that answers both.
+func TestIntegrationSteer(t *testing.T) {
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skip("claude binary not on PATH")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	results := make(chan string, 4)
+	var steered bool
+	c, err := New(ctx, Config{
+		Model: "haiku", MaxTurns: 4, WorkDir: t.TempDir(), Env: []string{"CLAUDE_CODE_MAX_RETRIES=0"},
+		OnEvent: func(e Event) {
+			if e.Kind == EventSent && e.Steer {
+				steered = true
+			}
+			if e.Kind == EventStream && e.Stream.IsResult() {
+				results <- e.Stream.Result
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Send(ctx, "Run the shell command `sleep 8 && echo first` with the Bash tool, then reply with exactly: DONE-A"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(4 * time.Second)
+	if err := c.Send(ctx, "Also put the word B-ARRIVED in your answer."); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	select {
+	case first = <-results:
+	case <-ctx.Done():
+		t.Fatal("no result")
+	}
+	if !steered {
+		t.Error("second Send not marked Steer")
+	}
+	if !strings.Contains(first, "B-ARRIVED") {
+		t.Fatalf("first result %q does not answer the steered message", first)
+	}
+	select {
+	case r := <-results:
+		t.Fatalf("a second result %q: the CLI queued the message as its own turn", r)
+	case <-time.After(15 * time.Second):
+	}
+}
