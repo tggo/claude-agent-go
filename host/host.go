@@ -22,6 +22,9 @@ type Spec struct {
 	Transport string `json:"transport,omitempty"`
 	// Options are provider-specific settings.
 	Options map[string]string `json:"options,omitempty"`
+	// Existing is set by the host once a message was sent: the agent's
+	// conversation exists, so reopening must resume it.
+	Existing bool `json:"existing,omitempty"`
 }
 
 // Opener opens a session from its Spec without starting the agent (the
@@ -40,6 +43,13 @@ type Config struct {
 	// event and no Send (0: never). The session stays and reopens on the
 	// next Send.
 	IdleAfter time.Duration
+	// Registry, when set, keeps every session on disk: New opens the ones
+	// it finds (agents stopped; each resumes on its next Send), and the
+	// host saves a session when it is created, sent to, or stopped.
+	Registry *Registry
+	// OnSaveError gets registry write failures after Create (Create itself
+	// fails on one). Nil drops them.
+	OnSaveError func(id string, err error)
 }
 
 var (
@@ -69,6 +79,7 @@ type Host struct {
 	shutdown bool
 	quit     chan struct{}
 	loop     sync.WaitGroup
+	loadErrs []error
 }
 
 type entry struct {
@@ -81,17 +92,56 @@ type entry struct {
 }
 
 // New returns a host; with IdleAfter set it checks for idle sessions in
-// the background until Shutdown.
+// the background until Shutdown. With a Registry it first opens every
+// session recorded there; records or sessions that fail are reported by
+// LoadErrors, not fatal.
 func New(cfg Config) (*Host, error) {
 	if cfg.Open == nil {
 		return nil, errors.New("host: Config.Open is required")
 	}
 	h := &Host{cfg: cfg, sessions: map[string]*entry{}, quit: make(chan struct{})}
+	if cfg.Registry != nil {
+		recs, errs := cfg.Registry.Load()
+		h.loadErrs = errs
+		for _, rec := range recs {
+			s, err := cfg.Open(rec.Spec)
+			if err != nil {
+				h.loadErrs = append(h.loadErrs, fmt.Errorf("host: reopen %s: %w", rec.Spec.ID, err))
+				continue
+			}
+			s.Log().ResumeAt(rec.NextSeq)
+			h.sessions[rec.Spec.ID] = &entry{spec: rec.Spec, s: s, created: rec.Created, active: rec.LastActive}
+		}
+	}
 	if cfg.IdleAfter > 0 {
 		h.loop.Add(1)
 		go h.idleLoop()
 	}
 	return h, nil
+}
+
+// LoadErrors lists what New could not restore from the registry.
+func (h *Host) LoadErrors() []error { return h.loadErrs }
+
+// save writes e's record, if there is a registry.
+func (h *Host) save(e *entry) error {
+	if h.cfg.Registry == nil {
+		return nil
+	}
+	e.mu.Lock()
+	spec := e.spec
+	e.mu.Unlock()
+	return h.cfg.Registry.Save(Record{
+		Spec: spec, State: e.s.State(), Created: e.created,
+		LastActive: e.lastActive(), NextSeq: e.s.Log().Last() + 1,
+	})
+}
+
+// saved is save for after Create: a failure goes to OnSaveError.
+func (h *Host) saved(e *entry) {
+	if err := h.save(e); err != nil && h.cfg.OnSaveError != nil {
+		h.cfg.OnSaveError(e.spec.ID, err)
+	}
 }
 
 // Create opens a session (its agent starts on the first Send) and keeps it.
@@ -122,7 +172,12 @@ func (h *Host) Create(spec Spec) (Session, error) {
 		}
 		return nil, fmt.Errorf("%w: %s", ErrExists, spec.ID)
 	}
-	h.sessions[spec.ID] = &entry{spec: spec, s: s, created: now, active: now}
+	e := &entry{spec: spec, s: s, created: now, active: now}
+	if err := h.save(e); err != nil {
+		_ = s.Close()
+		return nil, fmt.Errorf("host: save %s: %w", spec.ID, err)
+	}
+	h.sessions[spec.ID] = e
 	return s, nil
 }
 
@@ -160,8 +215,11 @@ func (h *Host) entries() []*entry {
 func (h *Host) List() []Info {
 	var out []Info
 	for _, e := range h.entries() {
+		e.mu.Lock()
+		spec := e.spec
+		e.mu.Unlock()
 		out = append(out, Info{
-			Spec: e.spec, State: e.s.State(), Created: e.created,
+			Spec: spec, State: e.s.State(), Created: e.created,
 			LastActive: e.lastActive(), LastSeq: e.s.Log().Last(),
 		})
 	}
@@ -190,16 +248,16 @@ func live(st State) bool { return st == StateLive || st == StateBusy }
 // Send writes a message to a session, starting its agent if needed (and
 // making room under MaxLive first).
 func (h *Host) Send(ctx context.Context, id, text string) error {
-	return h.start(ctx, id, func(s Session) error { return s.Send(ctx, text) })
+	return h.start(ctx, id, func(s Session) error { return s.Send(ctx, text) }, true)
 }
 
 // Reacquire takes a released session back (see Session.Reacquire), making
 // room under MaxLive first.
 func (h *Host) Reacquire(ctx context.Context, id string) error {
-	return h.start(ctx, id, func(s Session) error { return s.Reacquire(ctx) })
+	return h.start(ctx, id, func(s Session) error { return s.Reacquire(ctx) }, false)
 }
 
-func (h *Host) start(ctx context.Context, id string, do func(Session) error) error {
+func (h *Host) start(ctx context.Context, id string, do func(Session) error, sends bool) error {
 	h.mu.Lock()
 	down := h.shutdown
 	h.mu.Unlock()
@@ -211,15 +269,21 @@ func (h *Host) start(ctx context.Context, id string, do func(Session) error) err
 		return err
 	}
 	e.touch()
-	if live(e.s.State()) {
-		return do(e.s)
+	if !live(e.s.State()) {
+		h.startMu.Lock()
+		defer h.startMu.Unlock()
+		if err := h.makeRoom(ctx, e); err != nil {
+			return err
+		}
 	}
-	h.startMu.Lock()
-	defer h.startMu.Unlock()
-	if err := h.makeRoom(ctx, e); err != nil {
-		return err
+	err = do(e.s)
+	if err == nil && sends {
+		e.mu.Lock()
+		e.spec.Existing = true
+		e.mu.Unlock()
 	}
-	return do(e.s)
+	h.saved(e)
+	return err
 }
 
 // makeRoom stops the least recently active live, not busy session while
@@ -250,7 +314,9 @@ func (h *Host) makeRoom(ctx context.Context, e *entry) error {
 		if victim == nil {
 			return fmt.Errorf("%w (%d live)", ErrTooManyLive, len(running))
 		}
-		if err := victim.s.Stop(ctx); err != nil {
+		err := victim.s.Stop(ctx)
+		h.saved(victim)
+		if err != nil {
 			return fmt.Errorf("host: stop %s to make room: %w", victim.spec.ID, err)
 		}
 	}
@@ -278,6 +344,7 @@ func (h *Host) stopIdle() {
 			h.startMu.Lock() // not while a start is choosing who to stop
 			if e.s.State() == StateLive && time.Since(e.lastActive()) >= h.cfg.IdleAfter {
 				_ = e.s.Stop(context.Background())
+				h.saved(e)
 			}
 			h.startMu.Unlock()
 		}
@@ -293,7 +360,11 @@ func (h *Host) Remove(id string) error {
 	if e == nil {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	return e.s.Close()
+	err := e.s.Close()
+	if h.cfg.Registry != nil {
+		err = errors.Join(err, h.cfg.Registry.Delete(id))
+	}
+	return err
 }
 
 // Shutdown stops every session's agent (a running turn is interrupted and
@@ -320,6 +391,9 @@ func (h *Host) Shutdown(ctx context.Context) error {
 			defer wg.Done()
 			if err := e.s.Stop(ctx); err != nil {
 				errs[i] = fmt.Errorf("%s: %w", e.spec.ID, err)
+			}
+			if err := h.save(e); err != nil {
+				errs[i] = errors.Join(errs[i], fmt.Errorf("%s: save: %w", e.spec.ID, err))
 			}
 		}()
 	}

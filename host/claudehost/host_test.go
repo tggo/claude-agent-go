@@ -31,7 +31,9 @@ func memoryModel(r fakeapi.Request) fakeapi.Reply {
 	return fakeapi.Text("OK")
 }
 
-func claudeHost(t *testing.T, cfg host.Config) *host.Host {
+// claudeOpener opens Claude sessions that run the real claude against a
+// fake API (memoryModel) in a fresh HOME. It skips when claude is absent.
+func claudeOpener(t *testing.T) host.Opener {
 	t.Helper()
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude binary not on PATH")
@@ -46,11 +48,18 @@ func claudeHost(t *testing.T, cfg host.Config) *host.Host {
 	})
 	env := srv.Env(home)
 	lockDir := t.TempDir()
-	cfg.Open = func(spec host.Spec) (host.Session, error) {
+	return func(spec host.Spec) (host.Session, error) {
 		return Open(Config{SessionConfig: client.SessionConfig{
-			ID: spec.ID, LockDir: lockDir,
+			ID: spec.ID, Existing: spec.Existing, LockDir: lockDir,
 			Config: client.Config{Model: spec.Model, MaxTurns: 2, WorkDir: spec.WorkDir, Env: env},
 		}})
+	}
+}
+
+func claudeHost(t *testing.T, cfg host.Config) *host.Host {
+	t.Helper()
+	if cfg.Open == nil {
+		cfg.Open = claudeOpener(t)
 	}
 	h, err := host.New(cfg)
 	if err != nil {
@@ -116,17 +125,81 @@ func TestHost_LiveCapOnClaude(t *testing.T) {
 	if got != "ORCA-17" {
 		t.Fatalf("a after eviction answered %q", got)
 	}
-	resumed := false
-	for _, e := range evs {
-		if e.Kind == host.EventStarted && e.Resumed {
-			resumed = true
-		}
-	}
-	if !resumed {
+	if !resumedIn(evs) {
 		t.Fatal("a was not resumed")
 	}
 	sb, _ := h.Get(b)
 	if sb.State() != host.StateIdle {
 		t.Fatalf("b still %s after a came back", sb.State())
 	}
+}
+
+func resumedIn(evs []host.Event) bool {
+	for _, e := range evs {
+		if e.Kind == host.EventStarted && e.Resumed {
+			return true
+		}
+	}
+	return false
+}
+
+// TestHost_RestartKeepsSessions (scenario S1): a host with two sessions, one
+// live and one stopped, is shut down and a new host is started over the same
+// registry. List returns both with their workdir and model, and a Send to
+// each resumes it: the agent remembers what it was told before the restart.
+func TestHost_RestartKeepsSessions(t *testing.T) {
+	open := claudeOpener(t)
+	reg, err := host.OpenRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1 := claudeHost(t, host.Config{Open: open, Registry: reg})
+	words := map[string]string{}
+	var ids []string
+	for i, word := range []string{"ORCA-17", "LYNX-3"} {
+		spec := host.Spec{ID: client.NewSessionID(), WorkDir: t.TempDir(), Model: []string{"haiku", "sonnet"}[i]}
+		if _, err := h1.Create(spec); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, spec.ID)
+		words[spec.ID] = word
+		if got, _ := answer(t, h1, spec.ID, "The code word is "+word+". Reply OK."); got != "OK" {
+			t.Fatalf("%s: %q", spec.ID, got)
+		}
+	}
+	idle, _ := h1.Get(ids[1])
+	if err := idle.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := h1.List()
+	if before[0].State != host.StateLive || before[1].State != host.StateIdle {
+		t.Fatalf("before restart: %s %s", before[0].State, before[1].State)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := h1.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	h2 := claudeHost(t, host.Config{Open: open, Registry: reg})
+	if errs := h2.LoadErrors(); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	after := h2.List()
+	if len(after) != 2 {
+		t.Fatalf("List after restart: %+v", after)
+	}
+	for i, info := range after {
+		if info.Spec.ID != ids[i] || info.Spec.WorkDir != before[i].Spec.WorkDir || info.Spec.Model != before[i].Spec.Model {
+			t.Fatalf("session %d after restart: %+v, before %+v", i, info.Spec, before[i].Spec)
+		}
+		got, evs := answer(t, h2, info.Spec.ID, "What is the code word?")
+		if got != words[info.Spec.ID] {
+			t.Fatalf("%s after restart answered %q, want %q", info.Spec.Model, got, words[info.Spec.ID])
+		}
+		if !resumedIn(evs) {
+			t.Fatalf("%s not resumed", info.Spec.Model)
+		}
+	}
+	t.Logf("both sessions resumed after the restart: %s, %s", words[ids[0]], words[ids[1]])
 }

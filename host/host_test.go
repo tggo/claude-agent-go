@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -323,5 +325,111 @@ func TestHostCreateSameIDFromOpener(t *testing.T) {
 	}
 	if made[1].State() != host.StateClosed {
 		t.Fatal("refused session not closed")
+	}
+}
+
+// A host restart (Shutdown, then New over the same registry) keeps every
+// session with its spec, marks the ones that took a message as existing,
+// and continues their event seqs.
+func TestHostRestartFromRegistry(t *testing.T) {
+	dir := t.TempDir()
+	reg, err := host.OpenRegistry(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := map[string]host.Spec{}
+	open := func(spec host.Spec) (host.Session, error) {
+		if spec.ID == "cannot" {
+			return nil, errors.New("cannot reopen")
+		}
+		opened[spec.ID] = spec
+		return hosttest.New(spec.ID), nil
+	}
+	ctx := context.Background()
+	h1, err := host.New(host.Config{Open: open, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sp := range []host.Spec{{ID: "a", WorkDir: "/wa", Model: "m1"}, {ID: "b", WorkDir: "/wb", Model: "m2"}, {ID: "cannot"}} {
+		if _, err := h1.Create(sp); err != nil && sp.ID != "cannot" {
+			t.Fatal(err)
+		}
+	}
+	// "cannot" never opens; write its record by hand to see a reopen
+	// failure after the restart.
+	if err := reg.Save(host.Record{Spec: host.Spec{ID: "cannot"}, Created: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h1.Send(ctx, "a", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	a1, _ := h1.Get("a")
+	waitState(t, a1, host.StateLive)
+	if err := h1.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lastSeq := a1.Log().Last() // includes the stop events of the shutdown
+	_ = os.WriteFile(filepath.Join(dir, "junk.json"), []byte("{"), 0o600)
+
+	h2, err := host.New(host.Config{Open: open, Registry: reg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Shutdown(ctx)
+	if errs := h2.LoadErrors(); len(errs) != 2 {
+		t.Fatalf("load errors = %v", errs)
+	}
+	l := h2.List()
+	if len(l) != 2 || l[0].Spec.ID != "a" || l[0].Spec.WorkDir != "/wa" || l[0].Spec.Model != "m1" || l[1].Spec.Model != "m2" {
+		t.Fatalf("list after restart = %+v", l)
+	}
+	if !opened["a"].Existing || opened["b"].Existing {
+		t.Fatalf("existing: a=%v b=%v", opened["a"].Existing, opened["b"].Existing)
+	}
+	if l[0].State != host.StateIdle || l[0].LastActive.IsZero() {
+		t.Fatalf("a after restart: %+v", l[0])
+	}
+	a2, _ := h2.Get("a")
+	// The events of the earlier life are gone: from 0 is a gap; a UI that
+	// saw lastSeq follows on with no seq reused.
+	if _, err := a2.Events(ctx, 0); !errors.Is(err, host.ErrGap) {
+		t.Fatalf("Events(0) after restart = %v", err)
+	}
+	ch, err := a2.Events(ctx, lastSeq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Send(ctx, "a", "again"); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-ch; e.Seq != lastSeq+1 {
+		t.Fatalf("first seq after restart = %d, want %d", e.Seq, lastSeq+1)
+	}
+	if err := h2.Remove("b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.json")); !os.IsNotExist(err) {
+		t.Fatal("removed session still on disk")
+	}
+
+	// Save failures: Create fails, later ones go to OnSaveError.
+	if _, err := h1.Create(host.Spec{ID: "late"}); !errors.Is(err, host.ErrShutdown) {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(dir)
+	if _, err := h2.Create(host.Spec{ID: "c"}); err == nil {
+		t.Fatal("Create with an unwritable registry")
+	}
+	var got []string
+	h3, _ := host.New(host.Config{Open: open, Registry: reg, OnSaveError: func(id string, err error) { got = append(got, id) }})
+	defer h3.Shutdown(ctx)
+	_ = os.MkdirAll(dir, 0o700)
+	if _, err := h3.Create(host.Spec{ID: "d"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.RemoveAll(dir)
+	_ = h3.Send(ctx, "d", "x")
+	if len(got) == 0 || got[0] != "d" {
+		t.Fatalf("OnSaveError got %v", got)
 	}
 }
