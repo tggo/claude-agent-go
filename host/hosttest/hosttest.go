@@ -1,0 +1,214 @@
+// Package hosttest is an in-memory host.Session for tests of code that
+// drives sessions (a host, a web handler), with no agent process.
+//
+// The fake agent answers a message at once: "accepted", a text "echo: <msg>"
+// and a turn end. A message that starts with "tool " asks for approval of a
+// tool named after it ("tool Bash ls" asks for Bash); allowed, it emits a
+// tool call and its result, denied it says so. Either way the turn then ends.
+package hosttest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/tggo/claude-agent-go/host"
+)
+
+// Session is the fake. Create it with New.
+type Session struct {
+	id        string
+	log       *host.EventLog
+	approvals host.Approvals
+
+	mu       sync.Mutex
+	state    host.State
+	n        int // approval ids
+	turns    sync.WaitGroup
+	turnCtx  context.Context // shared by running turns; Interrupt cancels it
+	cancel   context.CancelFunc
+	heldBy   *string  // shared "lock"; non-nil and != id = held
+	Messages []string // what was sent, in order (read under Lock)
+}
+
+// New returns an idle fake session.
+func New(id string) *Session {
+	return &Session{id: id, log: host.NewEventLog(0, 0), state: host.StateIdle}
+}
+
+// HoldBy makes the session held by someone else until Free (as a terminal
+// holding the lock would).
+func (s *Session) HoldBy(who string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.heldBy = &who
+	if s.state != host.StateClosed {
+		s.state = host.StateHeld
+	}
+}
+
+// Free drops the outside hold.
+func (s *Session) Free() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.heldBy = nil
+}
+
+// Lock and Unlock guard Messages.
+func (s *Session) Lock()   { s.mu.Lock() }
+func (s *Session) Unlock() { s.mu.Unlock() }
+
+func (s *Session) ID() string               { return s.id }
+func (s *Session) Log() *host.EventLog      { return s.log }
+func (s *Session) Pending() []host.Approval { return s.approvals.List() }
+
+func (s *Session) State() host.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+func (s *Session) Events(ctx context.Context, after int64) (<-chan host.Event, error) {
+	return s.log.Follow(ctx, after)
+}
+
+func (s *Session) heldErr() error {
+	if s.heldBy != nil {
+		return fmt.Errorf("%w: by %s", host.ErrHeld, *s.heldBy)
+	}
+	return nil
+}
+
+// start makes the fake "process" live. Callers hold mu.
+func (s *Session) start() error {
+	switch s.state {
+	case host.StateClosed:
+		return errors.New("hosttest: session is closed")
+	case host.StateLive, host.StateBusy:
+		return nil
+	}
+	if err := s.heldErr(); err != nil {
+		s.state = host.StateHeld
+		return err
+	}
+	s.state = host.StateLive
+	s.log.Append(host.Event{Kind: host.EventStarted})
+	return nil
+}
+
+func (s *Session) Send(ctx context.Context, text string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.start(); err != nil {
+		return err
+	}
+	steer := s.state == host.StateBusy
+	s.Messages = append(s.Messages, text)
+	s.log.Append(host.Event{Kind: host.EventSent, Text: text, Steer: steer})
+	s.state = host.StateBusy
+	if s.turnCtx == nil {
+		s.turnCtx, s.cancel = context.WithCancel(context.Background())
+	}
+	s.turns.Add(1)
+	go s.turn(s.turnCtx, text)
+	return nil
+}
+
+func (s *Session) turn(ctx context.Context, text string) {
+	defer s.turns.Done()
+	s.log.Append(host.Event{Kind: host.EventAccepted, Text: text})
+	if tool, ok := strings.CutPrefix(text, "tool "); ok {
+		name, _, _ := strings.Cut(tool, " ")
+		s.mu.Lock()
+		s.n++
+		a := host.Approval{ID: fmt.Sprintf("req-%d", s.n), Tool: name, Input: json.RawMessage(`{}`)}
+		s.mu.Unlock()
+		d, err := s.approvals.Wait(ctx, a, func() {
+			s.log.Append(host.Event{Kind: host.EventApproval, Approval: &a})
+		})
+		done := a
+		switch {
+		case err != nil:
+			done.Outcome, done.Message = "cancelled", err.Error()
+		case d.Allow:
+			done.Outcome = "allow"
+		default:
+			done.Outcome, done.Message = "deny", d.Message
+		}
+		s.log.Append(host.Event{Kind: host.EventApprovalDone, Approval: &done})
+		if done.Outcome == "allow" {
+			call := &host.ToolCall{ID: a.ID, Name: name, Input: a.Input}
+			s.log.Append(host.Event{Kind: host.EventToolUse, Tool: call})
+			s.log.Append(host.Event{Kind: host.EventToolResult, Tool: &host.ToolCall{ID: a.ID, Output: "ran " + name}})
+		} else {
+			s.log.Append(host.Event{Kind: host.EventText, Text: "not allowed: " + done.Message})
+		}
+	} else {
+		s.log.Append(host.Event{Kind: host.EventText, Text: "echo: " + text})
+	}
+	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text}})
+	s.mu.Lock()
+	if s.state == host.StateBusy {
+		s.state = host.StateLive
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) Interrupt(context.Context) error {
+	s.mu.Lock()
+	cancel := s.cancel
+	s.turnCtx, s.cancel = nil, nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+func (s *Session) Approve(_ context.Context, id string, d host.Decision) error {
+	return s.approvals.Answer(id, d)
+}
+
+// stop ends a running turn and the fake process.
+func (s *Session) stop(why string, next host.State) {
+	_ = s.Interrupt(context.Background())
+	s.turns.Wait()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == host.StateLive || s.state == host.StateBusy {
+		s.log.Append(host.Event{Kind: host.EventStopped, Text: why})
+		s.log.Append(host.Event{Kind: host.EventExited})
+	}
+	s.state = next
+}
+
+func (s *Session) Release(context.Context) error {
+	s.stop("release", host.StateReleased)
+	return nil
+}
+
+func (s *Session) Reacquire(context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == host.StateHeld || s.state == host.StateReleased {
+		s.state = host.StateIdle
+	}
+	return s.start()
+}
+
+func (s *Session) Close() error {
+	if s.State() == host.StateClosed {
+		return nil
+	}
+	s.stop("close", host.StateClosed)
+	s.log.Close()
+	return nil
+}
+
+var _ host.Session = (*Session)(nil)

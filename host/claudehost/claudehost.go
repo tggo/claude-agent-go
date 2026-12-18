@@ -1,0 +1,290 @@
+// Package claudehost adapts a client.Session (one Claude conversation kept
+// open across processes) to host.Session, the provider-neutral interface a
+// session host drives. Events become host.Events in the session's
+// host.EventLog; tool approvals wait for host.Session.Approve, addressed by
+// the CLI's control request id.
+package claudehost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+
+	"github.com/tggo/claude-agent-go/claudecli"
+	"github.com/tggo/claude-agent-go/client"
+	"github.com/tggo/claude-agent-go/host"
+)
+
+// Config opens a session. CanUseTool and OnAskUser must be nil: approvals go
+// through Session.Approve (an AskUserQuestion arrives as an approval of that
+// tool; answer it with Decision.Input = its input plus "answers"). OnEvent,
+// if set, still gets every client.Event.
+type Config struct {
+	client.SessionConfig
+	// LogEvents and LogBytes bound the event log (0 = host defaults).
+	LogEvents, LogBytes int
+}
+
+// Session is a Claude session behind host.Session.
+type Session struct {
+	cs        *client.Session
+	log       *host.EventLog
+	approvals host.Approvals
+	onEvent   func(client.Event)
+
+	mu       sync.Mutex
+	released bool  // Release was called and nothing took it back yet
+	held     bool  // the last start found the session held elsewhere
+	failed   error // the last start failed for another reason
+	closed   bool
+}
+
+var _ host.Session = (*Session)(nil)
+
+// Open creates the session; the claude process starts on the first Send or
+// Reacquire. ApprovalTimeout 0 means no bound here (a person may answer
+// hours later); set it to deny after a while instead.
+func Open(cfg Config) (*Session, error) {
+	sc := cfg.SessionConfig
+	if sc.CanUseTool != nil || sc.OnAskUser != nil {
+		return nil, errors.New("claudehost: approvals go through Session.Approve; leave CanUseTool and OnAskUser nil")
+	}
+	if sc.ApprovalTimeout == 0 {
+		sc.ApprovalTimeout = client.NoTimeout
+	}
+	s := &Session{log: host.NewEventLog(cfg.LogEvents, cfg.LogBytes), onEvent: sc.OnEvent}
+	sc.CanUseTool = s.canUseTool
+	sc.OnEvent = s.emit
+	cs, err := client.OpenSession(sc)
+	if err != nil {
+		return nil, err
+	}
+	s.cs = cs
+	return s, nil
+}
+
+// Client is the underlying client.Session, for what host.Session does not
+// cover (Query, History).
+func (s *Session) Client() *client.Session { return s.cs }
+
+func (s *Session) ID() string               { return s.cs.ID() }
+func (s *Session) Log() *host.EventLog      { return s.log }
+func (s *Session) Pending() []host.Approval { return s.approvals.List() }
+
+func (s *Session) Events(ctx context.Context, after int64) (<-chan host.Event, error) {
+	return s.log.Follow(ctx, after)
+}
+
+// started records how a start (Send, Reacquire) went.
+func (s *Session) started(err error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held, s.failed = false, nil
+	switch {
+	case err == nil:
+		s.released = false
+	case errors.Is(err, client.ErrHeldElsewhere):
+		s.held = true
+		return errors.Join(err, host.ErrHeld)
+	case !s.cs.Running():
+		s.failed = err
+	}
+	return err
+}
+
+func (s *Session) Send(ctx context.Context, text string) error {
+	return s.started(s.cs.Send(ctx, text))
+}
+
+func (s *Session) Reacquire(ctx context.Context) error {
+	return s.started(s.cs.Reacquire(ctx))
+}
+
+func (s *Session) Interrupt(ctx context.Context) error { return s.cs.Interrupt(ctx) }
+
+func (s *Session) Approve(_ context.Context, id string, d host.Decision) error {
+	return s.approvals.Answer(id, d)
+}
+
+func (s *Session) Release(ctx context.Context) error {
+	err := s.cs.Release(ctx)
+	s.mu.Lock()
+	s.released = true
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Session) Close() error {
+	err := s.cs.Close()
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.log.Close()
+	return err
+}
+
+func (s *Session) State() host.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.closed:
+		return host.StateClosed
+	case s.held:
+		return host.StateHeld
+	case s.failed != nil:
+		return host.StateFailed
+	case s.cs.Busy():
+		return host.StateBusy
+	case s.cs.Running():
+		return host.StateLive
+	case s.released:
+		return host.StateReleased
+	}
+	return host.StateIdle
+}
+
+// canUseTool waits for Approve. The approval is published from inside Wait,
+// so Approve can never come before it is pending. A timeout or a withdrawn
+// request returns an error, which the client turns into a deny.
+func (s *Session) canUseTool(ctx context.Context, tool string, input json.RawMessage, pc client.PermissionContext) (client.PermissionResult, error) {
+	a := host.Approval{ID: pc.RequestID, Tool: tool, Description: pc.Description, Input: input}
+	d, err := s.approvals.Wait(ctx, a, func() {
+		s.log.Append(host.Event{Kind: host.EventApproval, Approval: &a})
+	})
+	switch {
+	case err != nil:
+		return client.PermissionResult{}, err
+	case !d.Allow:
+		msg := d.Message
+		if msg == "" {
+			msg = "denied by the user"
+		}
+		return client.Deny(msg), nil
+	case len(d.Input) > 0:
+		return client.AllowWithInput(d.Input), nil
+	}
+	return client.Allow(), nil
+}
+
+func (s *Session) emit(e client.Event) {
+	for _, he := range Convert(e) {
+		s.log.Append(he)
+	}
+	if s.onEvent != nil {
+		s.onEvent(e)
+	}
+}
+
+// Convert maps one client.Event to the host events it stands for (an
+// assistant line with text and two tool calls is three). EventPermission
+// maps to nothing: the session publishes the approval itself once Approve
+// can answer it.
+func Convert(e client.Event) []host.Event {
+	base := host.Event{Time: e.Time}
+	one := func(he host.Event) []host.Event {
+		he.Time = e.Time
+		return []host.Event{he}
+	}
+	switch e.Kind {
+	case client.EventSent:
+		return one(host.Event{Kind: host.EventSent, Text: e.Text, Steer: e.Steer})
+	case client.EventAccepted:
+		return one(host.Event{Kind: host.EventAccepted, Text: e.Text, Steer: e.Steer, Raw: raw(e.Stream)})
+	case client.EventStarted:
+		return one(host.Event{Kind: host.EventStarted, Resumed: e.Resumed})
+	case client.EventStopped:
+		return one(host.Event{Kind: host.EventStopped, Text: e.Text})
+	case client.EventExited:
+		he := host.Event{Kind: host.EventExited}
+		if e.Err != nil {
+			he.Err = e.Err.Error()
+		}
+		return one(he)
+	case client.EventPermissionDone:
+		p := e.Permission
+		return one(host.Event{Kind: host.EventApprovalDone, Approval: &host.Approval{
+			ID: p.RequestID, Tool: p.ToolName, Description: p.Description, Input: p.Input,
+			Outcome: p.Outcome, Message: p.Message,
+		}})
+	case client.EventStream:
+		return convertStream(base, e.Stream)
+	}
+	return nil
+}
+
+func raw(ev *claudecli.StreamEvent) json.RawMessage {
+	if ev == nil {
+		return nil
+	}
+	return json.RawMessage(ev.Raw)
+}
+
+func convertStream(base host.Event, ev *claudecli.StreamEvent) []host.Event {
+	base.Raw = raw(ev)
+	with := func(k host.EventKind, f func(*host.Event)) host.Event {
+		he := base
+		he.Kind = k
+		f(&he)
+		return he
+	}
+	switch {
+	case ev.IsResult():
+		return []host.Event{with(host.EventTurnEnd, func(he *host.Event) {
+			he.Turn = &host.TurnResult{IsError: ev.IsError, CostUSD: ev.Cost(), Text: ev.Result}
+		})}
+	case ev.Type == "assistant" || ev.Type == "user":
+		var m struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(ev.Message, &m) != nil {
+			break
+		}
+		var blocks []claudecli.ContentBlock
+		if json.Unmarshal(m.Content, &blocks) != nil && ev.Type == "user" {
+			return nil // a plain string: a user message, reported as accepted
+		}
+		var out []host.Event
+		for _, b := range blocks {
+			switch b.Type {
+			case claudecli.BlockText:
+				if ev.Type == "assistant" && strings.TrimSpace(b.Text) != "" {
+					out = append(out, with(host.EventText, func(he *host.Event) { he.Text = b.Text }))
+				}
+			case claudecli.BlockToolUse:
+				out = append(out, with(host.EventToolUse, func(he *host.Event) {
+					he.Tool = &host.ToolCall{ID: b.ID, Name: b.Name, Input: b.Input}
+				}))
+			case claudecli.BlockToolResult:
+				out = append(out, with(host.EventToolResult, func(he *host.Event) {
+					he.Tool = &host.ToolCall{ID: b.ToolUseID, Output: resultText(b.Content), IsError: b.IsError}
+				}))
+			}
+		}
+		if out != nil {
+			return out
+		}
+		if ev.Type == "user" {
+			return nil // nothing a UI shows (an echo is EventAccepted)
+		}
+	}
+	return []host.Event{with(host.EventOther, func(*host.Event) {})}
+}
+
+// resultText is a tool_result's content: a string, or text blocks.
+func resultText(c json.RawMessage) string {
+	var s string
+	if json.Unmarshal(c, &s) == nil {
+		return s
+	}
+	var blocks []claudecli.ContentBlock
+	_ = json.Unmarshal(c, &blocks)
+	var parts []string
+	for _, b := range blocks {
+		if b.Type == claudecli.BlockText {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}

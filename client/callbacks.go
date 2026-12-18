@@ -41,6 +41,7 @@ const NoTimeout time.Duration = -1
 // PermissionContext carries the metadata the CLI attaches to a permission
 // request, beyond the tool name and input.
 type PermissionContext struct {
+	RequestID   string            // the control request's id (PermissionEvent.RequestID)
 	ToolUseID   string            // the tool_use id this decision applies to
 	DisplayName string            // human-readable tool name
 	Description string            // short description of the call
@@ -281,6 +282,7 @@ func (c *Client) dispatchControl(req incomingControlRequest) (map[string]any, er
 				}
 			}()
 			res, err := c.cfg.CanUseTool(ctx, req.Request.ToolName, req.Request.Input, PermissionContext{
+				RequestID:   req.RequestID,
 				ToolUseID:   req.Request.ToolUseID,
 				DisplayName: req.Request.DisplayName,
 				Description: req.Request.Description,

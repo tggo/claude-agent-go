@@ -1,0 +1,238 @@
+package claudehost
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tggo/claude-agent-go/claudecli"
+	"github.com/tggo/claude-agent-go/client"
+	"github.com/tggo/claude-agent-go/host"
+	"github.com/tggo/claude-agent-go/host/hosttest"
+	"github.com/tggo/claude-agent-go/internal/fakeapi"
+)
+
+// model plays the agent for the conformance suite: each "tool Bash" prompt
+// gets one Bash call, anything else is echoed. It counts prompts and tool
+// results over the whole conversation, because the CLI may merge a prompt
+// and a tool result into one user message.
+func model(r fakeapi.Request) fakeapi.Reply {
+	prompts, results := 0, 0
+	for _, m := range r.Messages {
+		if m.Role == "user" {
+			prompts += strings.Count(m.Text, "tool Bash")
+			results += len(m.ToolResults)
+		}
+	}
+	switch {
+	case results < prompts:
+		return fakeapi.Tool("Bash", map[string]any{"command": "echo probe > out.txt"})
+	case prompts > 0 && len(r.Last().ToolResults) > 0:
+		return fakeapi.Text("tool step done")
+	}
+	return fakeapi.Text("echo: " + r.Last().Text)
+}
+
+// realClaude runs the real claude binary against a fake Anthropic API in a
+// fresh HOME: nothing leaves the machine. It skips when claude is absent.
+func realClaude(t *testing.T) []string {
+	t.Helper()
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skip("claude binary not on PATH")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	srv := fakeapi.Start(t, model)
+	t.Cleanup(func() {
+		if len(srv.Requests()) == 0 {
+			t.Error("claude never reached the fake API")
+		}
+	})
+	return srv.Env(home)
+}
+
+// TestClaudeConforms runs the provider-neutral suite on a real claude.
+func TestClaudeConforms(t *testing.T) {
+	if _, err := exec.LookPath("claude"); err != nil {
+		t.Skip("claude binary not on PATH")
+	}
+	hosttest.Run(t, func(t *testing.T) host.Session {
+		env := realClaude(t)
+		s, err := Open(Config{SessionConfig: client.SessionConfig{
+			LockDir: t.TempDir(),
+			Config:  client.Config{Model: "haiku", MaxTurns: 4, WorkDir: t.TempDir(), Env: env},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	})
+}
+
+func TestOpenRejectsOwnCallbacks(t *testing.T) {
+	_, err := Open(Config{SessionConfig: client.SessionConfig{Config: client.Config{
+		CanUseTool: func(context.Context, string, json.RawMessage, client.PermissionContext) (client.PermissionResult, error) {
+			return client.Allow(), nil
+		},
+	}}})
+	if err == nil {
+		t.Fatal("Open took a CanUseTool")
+	}
+	if _, err := Open(Config{SessionConfig: client.SessionConfig{ID: "not-a-uuid"}}); err == nil {
+		t.Fatal("Open took a bad id")
+	}
+}
+
+func TestStates(t *testing.T) {
+	dir := t.TempDir()
+	var seen int
+	s, err := Open(Config{SessionConfig: client.SessionConfig{
+		LockDir: dir,
+		Config: client.Config{
+			Binary: filepath.Join(dir, "no-such-claude"), StderrFunc: func(string) {},
+			OnEvent: func(client.Event) { seen++ },
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if s.State() != host.StateIdle || s.Client() == nil || s.ID() == "" {
+		t.Fatal("fresh session")
+	}
+	if err := s.Send(ctx, "hi"); err == nil || s.State() != host.StateFailed {
+		t.Fatalf("missing binary: %v, %s", err, s.State())
+	}
+	l, err := client.LockSession(dir, s.ID(), "terminal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Reacquire(ctx)
+	if !errors.Is(err, host.ErrHeld) || !errors.Is(err, client.ErrHeldElsewhere) || s.State() != host.StateHeld {
+		t.Fatalf("held: %v, %s", err, s.State())
+	}
+	_ = l.Unlock()
+	if err := s.Release(ctx); err != nil || s.State() != host.StateHeld {
+		t.Fatalf("release: %v %s", err, s.State())
+	}
+	if err := s.Interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil || s.State() != host.StateClosed {
+		t.Fatalf("close: %v %s", err, s.State())
+	}
+	if _, err := s.Events(ctx, 0); !errors.Is(err, host.ErrLogClosed) {
+		t.Fatal(err)
+	}
+}
+
+func TestCanUseToolAnswers(t *testing.T) {
+	s, err := Open(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(d host.Decision) (client.PermissionResult, error) {
+		ch, _ := s.Events(context.Background(), s.Log().Last())
+		go func() {
+			e := <-ch
+			_ = s.Approve(context.Background(), e.Approval.ID, d)
+		}()
+		return s.canUseTool(context.Background(), "Bash", json.RawMessage(`{"command":"ls"}`), client.PermissionContext{RequestID: "r1"})
+	}
+	for _, d := range []host.Decision{{Allow: true}, {Allow: true, Input: json.RawMessage(`{"command":"pwd"}`)}, {}, {Message: "why"}} {
+		if _, err := ask(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := s.canUseTool(ctx, "Bash", nil, client.PermissionContext{RequestID: "r2"}); err == nil {
+		t.Fatal("timeout answered without an error")
+	}
+	if len(s.Pending()) != 0 {
+		t.Fatal("pending left over")
+	}
+}
+
+func stream(line string) *claudecli.StreamEvent { return claudecli.ParseStreamLine([]byte(line)) }
+
+func TestConvert(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		e    client.Event
+		want string
+	}{
+		{client.Event{Kind: client.EventSent, Text: "a", Steer: true}, "sent:a!"},
+		{client.Event{Kind: client.EventAccepted, Text: "a", Stream: stream(`{"type":"user","isReplay":true}`)}, "accepted:a"},
+		{client.Event{Kind: client.EventStarted, Resumed: true}, "started:R"},
+		{client.Event{Kind: client.EventStopped, Text: "idle"}, "stopped:idle"},
+		{client.Event{Kind: client.EventExited, Err: errors.New("exit 3")}, "exited:exit 3"},
+		{client.Event{Kind: client.EventExited}, "exited:"},
+		{client.Event{Kind: client.EventPermission, Permission: &client.PermissionEvent{RequestID: "r"}}, ""},
+		{client.Event{Kind: client.EventPermissionDone, Permission: &client.PermissionEvent{RequestID: "r", ToolName: "Bash", Outcome: "timeout"}}, "approval_done:r:timeout"},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"},{"type":"text","text":"hi"},{"type":"text","text":" "},{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}`)}, "text:hi tool_use:t1:Bash"},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"}]}}`)}, "other"},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"out","is_error":true},{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}}`)}, "tool_result:t1:out:E tool_result:t2:a\nb"},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"user","message":{"content":"plain"}}`)}, ""},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"user","message":{"content":[{"type":"text","text":"x"}]}}`)}, ""},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"assistant","message":"bad"}`)}, "other"},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"result","is_error":true,"total_cost_usd":0.25,"result":"R"}`)}, "turn_end:R:0.25:E"},
+		{client.Event{Kind: client.EventStream, Stream: stream(`{"type":"system","subtype":"init"}`)}, "other"},
+		{client.Event{Kind: "unknown"}, ""},
+	}
+	for _, c := range cases {
+		c.e.Time = now
+		var got []string
+		for _, he := range Convert(c.e) {
+			if !he.Time.Equal(now) {
+				t.Errorf("%s: time not kept", c.want)
+			}
+			got = append(got, describe(he))
+		}
+		if g := strings.Join(got, " "); g != c.want {
+			t.Errorf("Convert(%s) = %q, want %q", c.e.Kind, g, c.want)
+		}
+	}
+	if raw(nil) != nil {
+		t.Error("raw(nil)")
+	}
+}
+
+func describe(e host.Event) string {
+	s := string(e.Kind)
+	switch e.Kind {
+	case host.EventSent, host.EventAccepted, host.EventText, host.EventStopped:
+		s += ":" + e.Text
+	case host.EventStarted:
+		if e.Resumed {
+			s += ":R"
+		}
+	case host.EventExited:
+		s += ":" + e.Err
+	case host.EventApprovalDone:
+		s += ":" + e.Approval.ID + ":" + e.Approval.Outcome
+	case host.EventToolUse:
+		s += ":" + e.Tool.ID + ":" + e.Tool.Name
+	case host.EventToolResult:
+		s += ":" + e.Tool.ID + ":" + e.Tool.Output
+		if e.Tool.IsError {
+			s += ":E"
+		}
+	case host.EventTurnEnd:
+		s += ":" + e.Turn.Text + ":" + strings.TrimRight(strings.TrimRight(jsonNum(e.Turn.CostUSD), "0"), ".")
+		if e.Turn.IsError {
+			s += ":E"
+		}
+	}
+	if e.Steer {
+		s += "!"
+	}
+	return s
+}
+
+func jsonNum(f float64) string { b, _ := json.Marshal(f); return string(b) }
