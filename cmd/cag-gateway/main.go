@@ -5,6 +5,7 @@
 //	GATEWAY_ALLOW   comma-separated egress allow-list, e.g. "api.anthropic.com:443,*.github.com"
 //	GATEWAY_ROUTES  JSON list of {"name","upstream","header","value"} routes
 //	GATEWAY_FORWARDS JSON list of {"name","port","target"} TCP forwards
+//	GATEWAY_PUBLIC_ONLY "1": refuse to connect to non-public addresses (checked at connect time)
 package main
 
 import (
@@ -44,7 +45,7 @@ func config(log *slog.Logger) (string, gateway.Config, error) {
 	if addr == "" {
 		addr = ":3128"
 	}
-	cfg := gateway.Config{Logger: log}
+	cfg := gateway.Config{Logger: log, PublicOnly: os.Getenv("GATEWAY_PUBLIC_ONLY") == "1"}
 	for _, a := range strings.Split(os.Getenv("GATEWAY_ALLOW"), ",") {
 		if a = strings.TrimSpace(a); a != "" {
 			cfg.Allow = append(cfg.Allow, a)

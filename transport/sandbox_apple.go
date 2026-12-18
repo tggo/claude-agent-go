@@ -64,6 +64,10 @@ type AppleSandbox struct {
 	// SANDBOX_FWD_<NAME>=<ip>:<port> (name upper-cased, "-" → "_"). The
 	// agent still has only its one route, to the gateway. Needs NetAllow.
 	Forwards []TCPForward
+	// GatewayPublicOnly makes the gateway refuse to connect to addresses that
+	// are not public, checked at connect time (DNS rebinding). Off by default:
+	// an upstream may be a local service.
+	GatewayPublicOnly bool
 	// GatewayImage runs the gateway. It must be in the `container` image store:
 	// `container build -f gateway/Dockerfile -t claude-agent-go/gateway:dev .`
 	// Required when the sandbox uses NetAllow or Routes.
@@ -207,7 +211,7 @@ const labelCfg = "cag.cfg"
 // allow-list, route (or secret) or image replaces the gateway instead of
 // silently reusing the old one. A hash, so the label does not carry secrets.
 func (a AppleSandbox) gatewayCfg(s Sandbox) string {
-	b, _ := json.Marshal([]any{a.GatewayImage, s.Network.Allow, a.Routes, a.Forwards})
+	b, _ := json.Marshal([]any{a.GatewayImage, s.Network.Allow, a.Routes, a.Forwards, a.GatewayPublicOnly})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:8])
 }
@@ -266,6 +270,7 @@ func (a AppleSandbox) up(ctx context.Context) (string, error) {
 			"-e", "GATEWAY_ALLOW=" + strings.Join(s.Network.Allow, ","),
 			"-e", "GATEWAY_ROUTES", // value via the environment, not argv: it holds secrets
 			"-e", "GATEWAY_FORWARDS",
+			"-e", "GATEWAY_PUBLIC_ONLY=" + publicOnlyEnv(a.GatewayPublicOnly),
 			a.GatewayImage}
 		fwds, _ := json.Marshal(a.Forwards)
 		if _, se, err := a.exec(ctx, []string{"GATEWAY_ROUTES=" + string(routes), "GATEWAY_FORWARDS=" + string(fwds)}, args...); err != nil {

@@ -30,7 +30,7 @@ func checkDockerForwards(fs []TCPForward) error {
 // instead of silently reusing the old one. A hash, so the label carries no
 // secrets.
 func (d DockerSandbox) gatewayCfg(s Sandbox) string {
-	b, _ := json.Marshal([]any{d.GatewayImage, s.Network.Allow, d.Routes, d.Forwards})
+	b, _ := json.Marshal([]any{d.GatewayImage, s.Network.Allow, d.Routes, d.Forwards, d.GatewayPublicOnly})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:8])
 }
@@ -53,4 +53,12 @@ func (d DockerSandbox) currentGateway(ctx context.Context, s Sandbox, cfg string
 		}
 	}
 	return nil, nil
+}
+
+// publicOnlyEnv is the value of GATEWAY_PUBLIC_ONLY for the gateway container.
+func publicOnlyEnv(on bool) string {
+	if on {
+		return "1"
+	}
+	return "0"
 }

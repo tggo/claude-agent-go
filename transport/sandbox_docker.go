@@ -67,6 +67,10 @@ type DockerSandbox struct {
 	// agent reaches each at gateway:<Port>, given to it as
 	// SANDBOX_FWD_<NAME>. The agent's network still has no other route.
 	Forwards []TCPForward
+	// GatewayPublicOnly makes the gateway refuse to connect to addresses that
+	// are not public, checked at connect time (DNS rebinding). Off by default:
+	// an upstream may be a local service.
+	GatewayPublicOnly bool
 	// GatewayImage runs the gateway (build it from gateway/Dockerfile).
 	// Required when the sandbox uses NetAllow or Routes.
 	GatewayImage string
@@ -154,6 +158,7 @@ func (d DockerSandbox) Up(ctx context.Context) error {
 			"GATEWAY_ALLOW=" + strings.Join(s.Network.Allow, ","),
 			"GATEWAY_ROUTES=" + string(routes),
 			"GATEWAY_FORWARDS=" + string(fwds),
+			"GATEWAY_PUBLIC_ONLY=" + publicOnlyEnv(d.GatewayPublicOnly),
 		},
 		User:   "65532",
 		Labels: map[string]string{labelSandbox: s.Name, labelRole: "gateway", labelCfg: cfg},
