@@ -212,12 +212,14 @@ type Client struct {
 	// true from an echo to the next result. A CLI (or a fake) that never
 	// echoes leaves echoing false: then busy runs from a write to the next
 	// result, as before echoes were used.
-	sendMu  sync.Mutex // one Send at a time: write order = sequence order
-	turnMu  sync.Mutex
-	sent    int64
-	taken   int64
-	open    bool
-	echoing bool
+	sendMu    sync.Mutex // one Send at a time: write order = sequence order
+	turnMu    sync.Mutex
+	turnCond  *sync.Cond // on turnMu; signalled when announced grows
+	sent      int64
+	announced int64 // messages whose EventSent is queued
+	taken     int64
+	open      bool
+	echoing   bool
 
 	// waiter is the Query that wants this turn's stream events, if any.
 	waiterMu sync.Mutex
@@ -319,6 +321,7 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		closing:       make(chan struct{}),
 	}
 	c.qcond = sync.NewCond(&c.qmu)
+	c.turnCond = sync.NewCond(&c.turnMu)
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	if cfg.startEvent != nil {
 		c.enqueue(*cfg.startEvent)
@@ -507,6 +510,12 @@ func (c *Client) account(ev *claudecli.StreamEvent) Event {
 	c.turnMu.Lock()
 	defer c.turnMu.Unlock()
 	if ev.Type == "user" && ev.IsReplay {
+		// The CLI can echo a message before Send has queued its EventSent;
+		// wait for that, so EventSent always comes first. (Send queues it
+		// right after the write and takes no other lock in between.)
+		for c.turnCond != nil && c.announced <= c.taken && c.taken < c.sent {
+			c.turnCond.Wait()
+		}
 		// The CLI took a message: into the running turn when one is open,
 		// else as the start of a new turn.
 		steer := c.open
@@ -641,7 +650,9 @@ func (c *Client) writeLine(v any) error {
 // serialized. If a turn started by Send is still running, the CLI may fold
 // this prompt into it (see EventAccepted) and Query returns at that turn's
 // result. The turn's events start at the CLI's echo of the prompt; lines the
-// CLI wrote before it took the prompt go to Config.OnEvent only.
+// CLI wrote before it took the prompt go to Config.OnEvent only, except
+// before the process's first echo (its first system/init may then be in
+// Turn.Events). A result is never taken from a turn before the prompt's.
 // Events that arrive between Query calls are not part of any Turn; see
 // Config.OnEvent.
 func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecli.StreamEvent)) (*Turn, error) {

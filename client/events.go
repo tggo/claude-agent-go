@@ -115,10 +115,15 @@ func (c *Client) send(ctx context.Context, prompt string, numbered func(seq int6
 		} else {
 			c.busy.Store(steer)
 		}
+		c.turnCond.Broadcast() // a reader waiting for this EventSent stops waiting
 		c.turnMu.Unlock()
 		return err
 	}
 	c.enqueue(Event{Kind: EventSent, Text: prompt, Steer: steer})
+	c.turnMu.Lock()
+	c.announced = seq
+	c.turnCond.Broadcast()
+	c.turnMu.Unlock()
 	return nil
 }
 

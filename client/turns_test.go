@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -208,9 +209,14 @@ func TestConcurrentSendsKeepOneOrder(t *testing.T) {
 	var sent, steer []string
 	log.mu.Lock()
 	for _, e := range log.evs {
-		if e.Kind == EventSent {
+		switch e.Kind {
+		case EventSent:
 			sent = append(sent, e.Text)
 			steer = append(steer, fmt.Sprint(e.Steer))
+		case EventAccepted:
+			if !slices.Contains(sent, e.Text) {
+				t.Errorf("%q accepted before its EventSent", e.Text)
+			}
 		}
 	}
 	log.mu.Unlock()
