@@ -237,6 +237,45 @@ c, _ := client.New(ctx, client.Config{
 })
 ```
 
+### Host: many sessions for a chat server
+
+`host` keeps many long-lived sessions in one process behind a provider-neutral
+`Session` interface (`host/claudehost` adapts `client.Session`; `host/hosttest` is
+an in-memory fake plus the conformance suite a provider must pass). It caps live
+processes, stops idle ones, keeps every session in a registry on disk so a host
+restart resumes them, numbers each session's events so a reconnecting UI replays
+what it missed, and refuses new turns past a spend cap.
+
+```go
+reg, _ := host.OpenRegistry("state/registry")
+h, _ := host.New(host.Config{
+    Registry: reg, MaxLive: 4, IdleAfter: 10 * time.Minute,
+    Budget: budget.New(5), // USD for the whole host
+    Open: func(spec host.Spec) (host.Session, error) {
+        return claudehost.Open(claudehost.Config{SessionConfig: client.SessionConfig{
+            ID: spec.ID, Existing: spec.Existing,
+            Config: client.Config{Model: spec.Model, WorkDir: spec.WorkDir},
+        }})
+    },
+})
+s, _ := h.Create(host.Spec{ID: client.NewSessionID(), Model: "haiku",
+    Worktree: &host.Worktree{Repo: "."}, MaxCostUSD: 0.50})
+events, _ := s.Events(ctx, lastSeenSeq) // replay after lastSeenSeq, then live; *host.GapError if too old
+_ = h.Send(ctx, s.ID(), "fix the failing test")
+for e := range events {
+    if e.Kind == host.EventApproval {
+        _ = s.Approve(ctx, e.Approval.ID, host.Decision{Allow: true})
+    }
+}
+_ = h.SetModel(ctx, s.ID(), "sonnet") // the next turn runs on sonnet, no restart
+```
+
+Approvals open when the host stops are closed as cancelled on the next start,
+never allowed. `transport.CapabilitiesOf` tells whether a transport can resume a
+conversation in a later process; `claudehost.Open` refuses one that cannot (a
+Docker sandbox needs a `transport.SessionMount`). `go run ./examples/session-host`
+serves it all over HTTP + SSE for curl.
+
 ### Tools: your Go functions as MCP tools
 
 The agent calls your Go functions during a run, with no separate server to deploy.
@@ -889,6 +928,7 @@ See [`examples/`](./examples). Run one with `go run ./examples/basic -prompt "Sa
 | `tools` | the agent calling an in-process Go tool |
 | `interactive` | a multi-turn `client` session with memory |
 | `chat-host` | a `client.Session` driven from stdin: async send and steering, approvals you answer, restart after a kill, idle stop, hand-over to `cag attach`, history |
+| `session-host` | the `host` package over HTTP + SSE with a bearer secret: many sessions, replay from a seq, approvals by id, model/mode changes, sessions kept across a server restart |
 | `permissions` | a `can_use_tool` allow/deny callback |
 | `hooks` | a `PreToolUse` hook that blocks a command |
 | `agents` | an inline subagent delegated to via Task |

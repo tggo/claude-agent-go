@@ -45,7 +45,7 @@ Module: `github.com/tggo/claude-agent-go` · Go 1.27.
 | `cmd/cag` | The CLI: `run`, `fleet`, `trace`, `web --replay`, `runs`, `pause`, `sessions`, `attach` (takes a `client.Session` lock and runs `claude --resume`), `version`. |
 | `otel/` (separate module) | OpenTelemetry adapters for `runner.Observer` and `graph.Observer`. |
 | `temporal/` (separate module, Temporal SDK v1.50) | Graphs as Temporal workflows, one activity per node (`Register`, `Start`, `Wait`, `Answer`, `PendingQuestion`); built on `graph.Runnable.Step`. Integration tests need `temporal server start-dev`. |
-| `examples/` | Runnable demos, incl. `pipeline`, `pizza` (durable `-store`/`-recover`), `artifacts`, `pgstore` (Postgres `CheckpointStore`), `babysitter` (graphweb babysitter panel with a scripted agent), `router` (classifier + workflow subgraphs + graphweb board). |
+| `examples/` | Runnable demos, incl. `pipeline`, `pizza` (durable `-store`/`-recover`), `artifacts`, `pgstore` (Postgres `CheckpointStore`), `babysitter` (graphweb babysitter panel with a scripted agent), `router` (classifier + workflow subgraphs + graphweb board), `session-host` (the `host` package over HTTP + SSE with a bearer secret: create/list/send/events from seq/approve/release/model/mode; try it with curl). |
 | `internal/trace` | HTML rendering for `cag trace`. |
 | `internal/procgroup` | Cross-platform process-group setup/kill. |
 | `internal/fakeapi` | Fake Anthropic Messages API (streaming + not) for tests that run the real `claude` with no model: `Start(t, Script)`, `Server.Env(home)`, `Request.Last/Has`. |
