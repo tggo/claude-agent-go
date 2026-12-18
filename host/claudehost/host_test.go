@@ -3,11 +3,13 @@ package claudehost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,4 +368,50 @@ func TestHost_ChangeModelMidSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("haiku → sonnet live (no restart), → haiku while stopped; memory kept")
+}
+
+// TestHost_SessionSpendCap (scenario S4): a session whose cap is below the
+// cost of two turns runs two (the cap is checked before a turn starts),
+// then the third Send is refused with the cap error and nothing reaches the
+// agent. The per-turn cost comes from the CLI's own pricing of the usage the
+// fake API reports.
+func TestHost_SessionSpendCap(t *testing.T) {
+	var reqs atomic.Int64
+	open := claudeOpenerWith(t, func(r fakeapi.Request) fakeapi.Reply {
+		reqs.Add(1)
+		return fakeapi.Text("OK")
+	})
+	h := claudeHost(t, host.Config{Open: open})
+	work := t.TempDir()
+
+	// What one turn costs here.
+	probe, _ := h.Create(host.Spec{ID: client.NewSessionID(), WorkDir: work, Model: "haiku"})
+	_, evs := answer(t, h, probe.ID(), "hello")
+	one := evs[len(evs)-1].Turn.CostUSD
+	if one <= 0 {
+		t.Fatalf("a turn cost %v", one)
+	}
+
+	s, err := h.Create(host.Spec{ID: client.NewSessionID(), WorkDir: work, Model: "haiku", MaxCostUSD: 1.5 * one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		_, evs := answer(t, h, s.ID(), fmt.Sprint("turn ", i))
+		if c := evs[len(evs)-1].Turn; c.CostUSD <= 0 || c.InputTokens == 0 {
+			t.Fatalf("turn %d result: %+v", i, c)
+		}
+	}
+	before, lastSeq := reqs.Load(), s.Log().Last()
+	err = h.Send(context.Background(), s.ID(), "turn 3")
+	var capErr *host.SpendCapError
+	if !errors.As(err, &capErr) || capErr.Host || capErr.SpentUSD < 1.5*one {
+		t.Fatalf("third Send = %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if reqs.Load() != before || s.Log().Last() != lastSeq {
+		t.Fatal("a turn started over the cap")
+	}
+	info := h.List()[1]
+	t.Logf("one turn $%.8f, cap $%.8f, spent $%.8f: %v", one, info.Spec.MaxCostUSD, info.SpentUSD, err)
 }

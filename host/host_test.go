@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tggo/claude-agent-go/budget"
 	"github.com/tggo/claude-agent-go/host"
 	"github.com/tggo/claude-agent-go/host/hosttest"
 )
@@ -554,6 +555,91 @@ func TestHostChangeModelAndMode(t *testing.T) {
 	}
 	made["a"].HoldBy("t")
 	if err := made["a"].Compact(ctx); !errors.Is(err, host.ErrHeld) {
+		t.Fatal(err)
+	}
+}
+
+func turnDone(t *testing.T, h *host.Host, id, text string) {
+	t.Helper()
+	s, _ := h.Get(id)
+	ch, err := s.Events(context.Background(), s.Log().Last())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Send(context.Background(), id, text); err != nil {
+		t.Fatal(err)
+	}
+	for e := range ch {
+		if e.Kind == host.EventTurnEnd {
+			return
+		}
+	}
+}
+
+// A session cap and a host budget stop new turns (not running ones); the
+// spend is kept across a restart, and raising the cap lets turns go on.
+func TestHostSpendCaps(t *testing.T) {
+	reg, _ := host.OpenRegistry(t.TempDir())
+	ctx := context.Background()
+	open := func(spec host.Spec) (host.Session, error) {
+		s := hosttest.New(spec.ID)
+		s.SetTurnCost(1)
+		return s, nil
+	}
+	h, _ := host.New(host.Config{Open: open, Registry: reg})
+	_, _ = h.Create(host.Spec{ID: "a", MaxCostUSD: 1.5})
+	turnDone(t, h, "a", "one")
+	turnDone(t, h, "a", "two") // 1 < 1.5: allowed; now 2
+	err := h.Send(ctx, "a", "three")
+	var capErr *host.SpendCapError
+	if !errors.Is(err, host.ErrSpendCap) || !errors.As(err, &capErr) || capErr.SpentUSD != 2 || capErr.MaxUSD != 1.5 || capErr.Host {
+		t.Fatalf("third Send = %v", err)
+	}
+	if !strings.Contains(err.Error(), "session a spent $2 of its $1.5 cap") {
+		t.Fatal(err)
+	}
+	if err := h.Compact(ctx, "a"); !errors.Is(err, host.ErrSpendCap) {
+		t.Fatalf("Compact over the cap = %v", err)
+	}
+	a, _ := h.Get("a")
+	a.(*hosttest.Session).Lock()
+	n := len(a.(*hosttest.Session).Messages)
+	a.(*hosttest.Session).Unlock()
+	if n != 2 {
+		t.Fatalf("%d messages reached the agent", n)
+	}
+	if l := h.List(); l[0].SpentUSD != 2 {
+		t.Fatalf("spent = %v", l[0].SpentUSD)
+	}
+	if err := h.SetMaxCost("a", 10); err != nil {
+		t.Fatal(err)
+	}
+	turnDone(t, h, "a", "three")
+	if err := h.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// After a restart the spend is still there.
+	b := budget.New(4.5)
+	h2, _ := host.New(host.Config{Open: open, Registry: reg, Budget: b})
+	defer h2.Shutdown(ctx)
+	if l := h2.List(); l[0].SpentUSD != 3 || l[0].Spec.MaxCostUSD != 10 {
+		t.Fatalf("after restart: %+v", l[0])
+	}
+	// The host budget counts from its own start: after 5 turns of $1 it
+	// is past $4.5, so the next one is refused, in any session.
+	_, _ = h2.Create(host.Spec{ID: "b"})
+	for _, id := range []string{"a", "b", "a", "b", "a"} {
+		turnDone(t, h2, id, "x")
+	}
+	err = h2.Send(ctx, "b", "over")
+	if !errors.As(err, &capErr) || !capErr.Host || !strings.Contains(err.Error(), "host budget") {
+		t.Fatalf("Send over the host budget = %v", err)
+	}
+	if b.SessionSpent("a") != 3 || b.SessionSpent("b") != 2 {
+		t.Fatalf("budget by session: a=%v b=%v", b.SessionSpent("a"), b.SessionSpent("b"))
+	}
+	if err := h2.SetMaxCost("zz", 1); !errors.Is(err, host.ErrNotFound) {
 		t.Fatal(err)
 	}
 }

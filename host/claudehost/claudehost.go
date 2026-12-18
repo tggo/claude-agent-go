@@ -40,7 +40,9 @@ type Session struct {
 	failed   error // the last start failed for another reason
 	closed   bool
 
-	model string // of the last assistant message, for TurnResult.Model; emit only
+	// emit only:
+	model    string  // of the last assistant message, for TurnResult.Model
+	procCost float64 // the running process's total_cost_usd so far
 }
 
 var _ host.Session = (*Session)(nil)
@@ -183,7 +185,10 @@ func (s *Session) canUseTool(ctx context.Context, tool string, input json.RawMes
 }
 
 func (s *Session) emit(e client.Event) {
-	if e.Kind == client.EventStream && e.Stream.IsAssistant() {
+	switch {
+	case e.Kind == client.EventStarted:
+		s.procCost = 0 // a new process counts from zero
+	case e.Kind == client.EventStream && e.Stream.IsAssistant():
 		if m := e.Stream.AssistantMessage(); m != nil && m.Model != "" {
 			s.model = m.Model
 		}
@@ -191,6 +196,11 @@ func (s *Session) emit(e client.Event) {
 	for _, he := range Convert(e) {
 		if he.Kind == host.EventTurnEnd && he.Turn != nil {
 			he.Turn.Model = s.model // the model that wrote this turn's last reply
+			// The CLI's total_cost_usd runs over the whole process: the
+			// turn cost is what it grew by.
+			total := he.Turn.CostUSD
+			he.Turn.CostUSD = max(total-s.procCost, 0)
+			s.procCost = total
 		}
 		s.log.Append(he)
 	}
@@ -202,7 +212,8 @@ func (s *Session) emit(e client.Event) {
 // Convert maps one client.Event to the host events it stands for (an
 // assistant line with text and two tool calls is three). EventPermission
 // maps to nothing: the session publishes the approval itself once Approve
-// can answer it.
+// can answer it. TurnResult.CostUSD is the CLI's total_cost_usd, which runs
+// over the whole process; Session turns it into the turn's own cost.
 func Convert(e client.Event) []host.Event {
 	base := host.Event{Time: e.Time}
 	one := func(he host.Event) []host.Event {
@@ -255,6 +266,13 @@ func convertStream(base host.Event, ev *claudecli.StreamEvent) []host.Event {
 	case ev.IsResult():
 		return []host.Event{with(host.EventTurnEnd, func(he *host.Event) {
 			he.Turn = &host.TurnResult{IsError: ev.IsError, CostUSD: ev.Cost(), Text: ev.Result}
+			var u struct {
+				Usage *claudecli.MessageUsage `json:"usage"`
+			}
+			if json.Unmarshal(ev.Raw, &u) == nil && u.Usage != nil {
+				he.Turn.InputTokens, he.Turn.OutputTokens = u.Usage.InputTokens, u.Usage.OutputTokens
+				he.Turn.CacheReadTokens, he.Turn.CacheWriteTokens = u.Usage.CacheReadInputTokens, u.Usage.CacheCreationInputTokens
+			}
 		})}
 	case ev.Type == "assistant" || ev.Type == "user":
 		var m struct {

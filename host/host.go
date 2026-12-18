@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/tggo/claude-agent-go/budget"
 )
 
 // Spec describes a session to open. It is plain data (JSON) so a registry
@@ -25,6 +27,10 @@ type Spec struct {
 	// Existing is set by the host once a message was sent: the agent's
 	// conversation exists, so reopening must resume it.
 	Existing bool `json:"existing,omitempty"`
+	// MaxCostUSD caps what the session's turns may cost in total (0: no
+	// cap). Once reached, Send and Compact are refused with a
+	// *SpendCapError; a turn already running is not stopped.
+	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
 }
 
 // Opener opens a session from its Spec without starting the agent (the
@@ -50,7 +56,32 @@ type Config struct {
 	// OnSaveError gets registry write failures after Create (Create itself
 	// fails on one), from any goroutine. Nil drops them.
 	OnSaveError func(id string, err error)
+	// Budget, when set, gets every turn's cost (by session id), and once
+	// it is exceeded the host refuses new turns in every session with a
+	// *SpendCapError. A running turn is not stopped.
+	Budget *budget.Tracker
 }
+
+// ErrSpendCap: a spend cap is reached; the host starts no new turn.
+var ErrSpendCap = errors.New("host: spend cap reached")
+
+// SpendCapError says which cap stopped a turn. errors.Is(err, ErrSpendCap).
+type SpendCapError struct {
+	ID       string
+	SpentUSD float64 // the session's, or the host budget's when Host is true
+	MaxUSD   float64
+	Host     bool // the host-wide Budget, not the session's MaxCostUSD
+}
+
+func (e *SpendCapError) Error() string {
+	who := "session " + e.ID
+	if e.Host {
+		who = "host budget"
+	}
+	return fmt.Sprintf("host: %s spent $%g of its $%g cap; no new turn starts", who, e.SpentUSD, e.MaxUSD)
+}
+
+func (e *SpendCapError) Is(target error) bool { return target == ErrSpendCap }
 
 var (
 	ErrNotFound    = errors.New("host: no such session")
@@ -66,6 +97,7 @@ type Info struct {
 	Created    time.Time `json:"created"`
 	LastActive time.Time `json:"last_active"`
 	LastSeq    int64     `json:"last_seq"`
+	SpentUSD   float64   `json:"spent_usd"`
 }
 
 // Host keeps many sessions in one process. Safe for concurrent use.
@@ -92,6 +124,37 @@ type entry struct {
 
 	saveMu    sync.Mutex // one registry write per session at a time
 	stopWatch func()     // ends the watcher (see watch)
+
+	// Under mu, kept by the watcher: what the turns cost so far, the seq of
+	// the last event it handled, and whether it has ended.
+	spent       float64
+	seen        int64
+	watchEnded  bool
+	seenChanged *sync.Cond // on mu
+}
+
+func newEntry(spec Spec, s Session, created, active time.Time, spent float64) *entry {
+	e := &entry{spec: spec, s: s, created: created, active: active, spent: spent}
+	e.seenChanged = sync.NewCond(&e.mu)
+	return e
+}
+
+// caughtUp waits until the watcher has handled every event logged before
+// the call (so the cost of a turn that just ended is counted), the watcher
+// ended, or ctx ends.
+func (e *entry) caughtUp(ctx context.Context) {
+	target := e.s.Log().Last()
+	stop := context.AfterFunc(ctx, func() {
+		e.mu.Lock()
+		e.seenChanged.Broadcast()
+		e.mu.Unlock()
+	})
+	defer stop()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for e.seen < target && !e.watchEnded && ctx.Err() == nil {
+		e.seenChanged.Wait()
+	}
 }
 
 // RestartReason is the message on an approval that was pending when the
@@ -121,7 +184,7 @@ func New(cfg Config) (*Host, error) {
 				a.Outcome, a.Message = "cancelled", RestartReason
 				s.Log().Append(Event{Kind: EventApprovalDone, Approval: &a})
 			}
-			e := &entry{spec: rec.Spec, s: s, created: rec.Created, active: rec.LastActive}
+			e := newEntry(rec.Spec, s, rec.Created, rec.LastActive, rec.SpentUSD)
 			if len(rec.Pending) > 0 {
 				if err := h.save(e); err != nil {
 					h.loadErrs = append(h.loadErrs, fmt.Errorf("host: save %s: %w", rec.Spec.ID, err))
@@ -153,7 +216,7 @@ func (h *Host) saveWith(e *entry, pending []Approval) error {
 	e.saveMu.Lock()
 	defer e.saveMu.Unlock()
 	e.mu.Lock()
-	spec := e.spec
+	spec, spent := e.spec, e.spent
 	e.mu.Unlock()
 	if pending == nil {
 		pending = e.s.Pending()
@@ -161,46 +224,95 @@ func (h *Host) saveWith(e *entry, pending []Approval) error {
 	return h.cfg.Registry.Save(Record{
 		Spec: spec, State: e.s.State(), Created: e.created,
 		LastActive: e.lastActive(), NextSeq: e.s.Log().Last() + 1,
-		Pending: pending,
+		Pending: pending, SpentUSD: spent,
 	})
 }
 
-// watch saves e whenever an approval opens or settles, a turn ends or the
-// agent exits, so the registry is current even if the host crashes. It runs
-// until e.stopWatch.
+// watch follows e's events for the session's life: it adds each turn's
+// cost to the session (and the host Budget), and saves the record when an
+// approval opens or settles, a turn ends or the agent exits, so the registry
+// is current even if the host crashes. It runs until e.stopWatch.
 func (h *Host) watch(e *entry) {
-	if h.cfg.Registry == nil {
-		e.stopWatch = func() {}
-		return
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	e.stopWatch = func() { cancel(); <-done }
 	cursor := e.s.Log().Last() // now, so no event after this call is missed
+	e.mu.Lock()
+	e.seen = cursor
+	e.mu.Unlock()
 	go func() {
 		defer close(done)
+		defer func() {
+			e.mu.Lock()
+			e.watchEnded = true
+			e.seenChanged.Broadcast()
+			e.mu.Unlock()
+		}()
 		for ctx.Err() == nil {
 			ch, err := e.s.Log().Follow(ctx, cursor)
 			switch {
 			case errors.Is(err, ErrGap):
-				// Fell behind: the events are gone, the state is not.
+				// Fell behind: those events (and their cost) are gone, the
+				// state is not.
 				h.saved(e)
 				cursor = e.s.Log().Last()
+				h.handled(e, cursor)
 				continue
 			case err != nil:
 				return // the log is closed
 			}
 			for ev := range ch {
 				cursor = ev.Seq
+				if ev.Kind == EventTurnEnd && ev.Turn != nil && ev.Turn.CostUSD > 0 {
+					e.mu.Lock()
+					e.spent += ev.Turn.CostUSD
+					e.mu.Unlock()
+					if h.cfg.Budget != nil {
+						h.cfg.Budget.Add(e.spec.ID, ev.Turn.CostUSD)
+					}
+				}
 				switch ev.Kind {
 				case EventApproval, EventApprovalDone, EventTurnEnd, EventExited:
 					h.saved(e)
 				}
+				h.handled(e, cursor)
 			}
 			// The channel ends on ctx, on a closed log, or when this watcher
 			// fell behind; the next Follow tells which.
 		}
 	}()
+}
+
+// handled records that the watcher is done with every event up to seq.
+func (h *Host) handled(e *entry, seq int64) {
+	e.mu.Lock()
+	e.seen = seq
+	e.seenChanged.Broadcast()
+	e.mu.Unlock()
+}
+
+// capErr is the cap that forbids a new turn in e, if any. It first waits
+// for the watcher to count turns that already ended.
+func (h *Host) capErr(ctx context.Context, e *entry) error {
+	e.caughtUp(ctx)
+	e.mu.Lock()
+	spent, max := e.spent, e.spec.MaxCostUSD
+	e.mu.Unlock()
+	if max > 0 && spent >= max {
+		return &SpendCapError{ID: e.spec.ID, SpentUSD: spent, MaxUSD: max}
+	}
+	if b := h.cfg.Budget; b != nil && b.Exceeded() {
+		return &SpendCapError{ID: e.spec.ID, SpentUSD: b.Spent(), MaxUSD: b.Spent() - b.Remaining(), Host: true}
+	}
+	return nil
+}
+
+// SetMaxCost changes a session's spend cap (0: none) and records it.
+func (h *Host) SetMaxCost(id string, usd float64) error {
+	return h.change(id, func(e *entry) error {
+		e.spec.MaxCostUSD = usd
+		return nil
+	})
 }
 
 // saved is save for after Create: a failure goes to OnSaveError.
@@ -238,7 +350,7 @@ func (h *Host) Create(spec Spec) (Session, error) {
 		}
 		return nil, fmt.Errorf("%w: %s", ErrExists, spec.ID)
 	}
-	e := &entry{spec: spec, s: s, created: now, active: now}
+	e := newEntry(spec, s, now, now, 0)
 	if err := h.save(e); err != nil {
 		_ = s.Close()
 		return nil, fmt.Errorf("host: save %s: %w", spec.ID, err)
@@ -285,8 +397,12 @@ func (h *Host) List() []Info {
 		e.mu.Lock()
 		spec := e.spec
 		e.mu.Unlock()
+		e.mu.Lock()
+		spent := e.spent
+		e.mu.Unlock()
 		out = append(out, Info{
-			Spec: spec, State: e.s.State(), Created: e.created,
+			SpentUSD: spent,
+			Spec:     spec, State: e.s.State(), Created: e.created,
 			LastActive: e.lastActive(), LastSeq: e.s.Log().Last(),
 		})
 	}
@@ -336,6 +452,11 @@ func (h *Host) start(ctx context.Context, id string, do func(Session) error, sen
 		return err
 	}
 	e.touch()
+	if sends {
+		if err := h.capErr(ctx, e); err != nil {
+			return err
+		}
+	}
 	if !live(e.s.State()) {
 		h.startMu.Lock()
 		defer h.startMu.Unlock()

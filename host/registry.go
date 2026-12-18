@@ -25,6 +25,8 @@ type Record struct {
 	// was written. A host that starts from this record closes them with a
 	// reason: the agent that asked is gone, and its tool did not run.
 	Pending []Approval `json:"pending,omitempty"`
+	// SpentUSD is what the session's turns cost so far, over every process.
+	SpentUSD float64 `json:"spent_usd,omitempty"`
 }
 
 // Registry keeps one JSON file per session in a directory, written

@@ -34,6 +34,7 @@ type Session struct {
 	heldBy   *string // shared "lock"; non-nil and != id = held
 	model    string
 	mode     string
+	cost     float64  // per turn
 	Messages []string // what was sent, in order (read under Lock)
 }
 
@@ -156,9 +157,9 @@ func (s *Session) turn(ctx context.Context, text string) {
 		s.log.Append(host.Event{Kind: host.EventText, Text: "echo: " + text})
 	}
 	s.mu.Lock()
-	model := s.model
+	model, cost := s.model, s.cost
 	s.mu.Unlock()
-	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text, Model: model}})
+	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text, Model: model, CostUSD: cost}})
 	s.mu.Lock()
 	if s.state == host.StateBusy {
 		s.state = host.StateLive
@@ -175,6 +176,13 @@ func (s *Session) Interrupt(context.Context) error {
 		cancel()
 	}
 	return nil
+}
+
+// SetTurnCost makes every turn report this cost.
+func (s *Session) SetTurnCost(usd float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cost = usd
 }
 
 // Modes are the permission modes the fake accepts.

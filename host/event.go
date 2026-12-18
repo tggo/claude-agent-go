@@ -87,10 +87,16 @@ type Approval struct {
 
 // TurnResult closes a turn.
 type TurnResult struct {
-	IsError bool    `json:"is_error,omitempty"`
+	IsError bool `json:"is_error,omitempty"`
+	// CostUSD is what this turn cost (not the process's running total).
 	CostUSD float64 `json:"cost_usd,omitempty"`
 	Model   string  `json:"model,omitempty"`
 	Text    string  `json:"text,omitempty"`
+	// Tokens of this turn, as the provider reports them.
+	InputTokens      int `json:"input_tokens,omitempty"`
+	OutputTokens     int `json:"output_tokens,omitempty"`
+	CacheReadTokens  int `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 }
 
 // size is a rough byte count of an event, for the log's size bound.
