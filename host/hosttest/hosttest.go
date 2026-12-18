@@ -104,6 +104,44 @@ func (s *Session) start() error {
 }
 
 func (s *Session) Send(ctx context.Context, text string) error {
+	return s.send(ctx, text)
+}
+
+// MaxImageBytes is the fake's limit per image.
+const MaxImageBytes = 1 << 20
+
+// SendParts checks the parts like a real provider would (one field per part,
+// a non-empty image of at most MaxImageBytes) and sends a text summary:
+// the text, "@file", "[image <type> <n> bytes]".
+func (s *Session) SendParts(ctx context.Context, parts []host.Part) error {
+	if len(parts) == 0 {
+		return &host.InputError{Part: -1, Reason: "no parts"}
+	}
+	var sum []string
+	for i, p := range parts {
+		n := 0
+		for _, set := range []bool{p.Text != "", p.Image != nil, p.File != ""} {
+			if set {
+				n++
+			}
+		}
+		switch {
+		case n != 1:
+			return &host.InputError{Part: i, Reason: "set exactly one of Text, Image, File"}
+		case p.Text != "":
+			sum = append(sum, p.Text)
+		case p.File != "":
+			sum = append(sum, "@"+p.File)
+		case len(p.Image.Data) == 0 || len(p.Image.Data) > MaxImageBytes:
+			return &host.InputError{Part: i, Reason: fmt.Sprintf("image of %d bytes", len(p.Image.Data))}
+		default:
+			sum = append(sum, fmt.Sprintf("[image %s %d bytes]", p.Image.MediaType, len(p.Image.Data)))
+		}
+	}
+	return s.send(ctx, strings.Join(sum, " "))
+}
+
+func (s *Session) send(ctx context.Context, text string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

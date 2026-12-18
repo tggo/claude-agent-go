@@ -2,6 +2,7 @@ package hosttest
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,9 @@ import (
 
 	"github.com/tggo/claude-agent-go/host"
 )
+
+// PNG is a 1x1 image for tests.
+var PNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
 // Run checks that a host.Session behaves as the interface says, the same way
 // for every provider. open returns a fresh, idle session whose agent answers
@@ -103,6 +107,32 @@ func Run(t *testing.T, open func(t *testing.T) host.Session) {
 			}
 			waitState(t, s, host.StateLive)
 		}
+	})
+
+	t.Run("rich input", func(t *testing.T) {
+		s := open(t)
+		defer s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		err := s.SendParts(ctx, []host.Part{{Text: "a", File: "b"}})
+		var ie *host.InputError
+		if !errors.Is(err, host.ErrInvalidInput) || !errors.As(err, &ie) || ie.Part != 0 {
+			t.Fatalf("a part with two fields: %v", err)
+		}
+		if err := s.SendParts(ctx, nil); !errors.Is(err, host.ErrInvalidInput) {
+			t.Fatalf("no parts: %v", err)
+		}
+		if s.Log().Last() != 0 {
+			t.Fatal("a refused message left events")
+		}
+		ch, err := s.Events(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SendParts(ctx, []host.Part{{Text: "what is this"}, {Image: &host.Image{MediaType: "image/png", Data: PNG}}}); err != nil {
+			t.Fatal(err)
+		}
+		until(t, ch, host.EventTurnEnd)
 	})
 
 	t.Run("model, mode, compact", func(t *testing.T) {

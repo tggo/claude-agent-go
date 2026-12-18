@@ -28,6 +28,7 @@ type Message struct {
 	Role        string
 	Text        string   // text blocks joined by "\n"
 	ToolResults []string // tool_result contents, as text
+	Images      []string // media types of image blocks
 }
 
 // Last is the last user message of the request (the new prompt, or the tool
@@ -138,6 +139,9 @@ type rawBlock struct {
 	Type    string          `json:"type"`
 	Text    string          `json:"text"`
 	Content json.RawMessage `json:"content"`
+	Source  struct {
+		MediaType string `json:"media_type"`
+	} `json:"source"`
 }
 
 func parse(body []byte) (Request, bool, error) {
@@ -161,6 +165,8 @@ func parse(body []byte) (Request, bool, error) {
 					texts = append(texts, b.Text)
 				case "tool_result":
 					msg.ToolResults = append(msg.ToolResults, contentText(b.Content))
+				case "image":
+					msg.Images = append(msg.Images, b.Source.MediaType)
 				}
 			}
 			msg.Text = strings.Join(texts, "\n")

@@ -626,7 +626,7 @@ type userMessage struct {
 }
 type userMessageBody struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"` // a string, or []inputBlock
 }
 
 func (c *Client) writeLine(v any) error {

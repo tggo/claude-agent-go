@@ -102,6 +102,21 @@ func (s *Session) Send(ctx context.Context, text string) error {
 	return s.started(s.cs.Send(ctx, text))
 }
 
+func (s *Session) SendParts(ctx context.Context, parts []host.Part) error {
+	cp := make([]client.Part, len(parts))
+	for i, p := range parts {
+		cp[i] = client.Part{Text: p.Text, File: p.File}
+		if p.Image != nil {
+			cp[i].Image = &client.Image{MediaType: p.Image.MediaType, Data: p.Image.Data}
+		}
+	}
+	err := s.cs.SendParts(ctx, cp)
+	if ie, ok := errors.AsType[*client.InputError](err); ok {
+		return &host.InputError{Part: ie.Part, Reason: ie.Reason}
+	}
+	return s.started(err)
+}
+
 func (s *Session) Reacquire(ctx context.Context) error {
 	return s.started(s.cs.Reacquire(ctx))
 }

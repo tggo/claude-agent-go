@@ -529,3 +529,46 @@ func TestSession_ControlModelModeCompact(t *testing.T) {
 		t.Fatalf("compact did not shrink the conversation: %d messages before, %d after", before, after)
 	}
 }
+
+// TestSession_ImageAndFile: an image part reaches the model as an image
+// block, and a file reference makes the CLI read the file and hand its
+// content to the model.
+func TestSession_ImageAndFile(t *testing.T) {
+	var mu sync.Mutex
+	var images []string
+	var text string
+	env := fakeClaude(t, func(r fakeapi.Request) fakeapi.Reply {
+		mu.Lock()
+		defer mu.Unlock()
+		l := r.Last()
+		images, text = l.Images, l.Text
+		return fakeapi.Text("ok")
+	})
+	wd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wd, "notes.txt"), []byte("NOTE-CONTENT-7731"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenSession(SessionConfig{Config: Config{Model: "haiku", WorkDir: wd, Env: env}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := s.SendParts(ctx, []Part{{Text: "what is in the picture and in"}, {File: "notes.txt"}, {Image: &Image{Data: onePixelPNG}}}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a model request", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return text != ""
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if len(images) != 1 || images[0] != "image/png" {
+		t.Fatalf("images reaching the model: %v", images)
+	}
+	if !strings.Contains(text, "NOTE-CONTENT-7731") || !strings.Contains(text, "what is in the picture") {
+		t.Fatalf("the file content did not reach the model: %q", text)
+	}
+}

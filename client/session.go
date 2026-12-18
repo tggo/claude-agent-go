@@ -184,13 +184,18 @@ func (s *Session) ensure(ctx context.Context) (*Client, error) {
 // without waiting for the reply (Client.Send). While someone else holds the
 // session's lock it returns a *HeldError and starts nothing.
 func (s *Session) Send(ctx context.Context, prompt string) error {
+	return s.sendWith(ctx, func(c *Client) error { return c.Send(ctx, prompt) })
+}
+
+// sendWith starts the process if needed and writes one message with send.
+func (s *Session) sendWith(ctx context.Context, send func(*Client) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, err := s.ensure(ctx)
 	if err != nil {
 		return err
 	}
-	if err := c.Send(ctx, prompt); err != nil {
+	if err := send(c); err != nil {
 		if !isDone(c) {
 			return err
 		}
@@ -198,13 +203,22 @@ func (s *Session) Send(ctx context.Context, prompt string) error {
 		if c, err = s.ensure(ctx); err != nil {
 			return err
 		}
-		if err := c.Send(ctx, prompt); err != nil {
+		if err := send(c); err != nil {
 			return err
 		}
 	}
 	s.lastActive.Store(time.Now().UnixNano())
 	s.armIdleLocked()
 	return nil
+}
+
+// SendParts is Send for a message with images and file references
+// (Client.SendParts). Parts are checked before the process is started.
+func (s *Session) SendParts(ctx context.Context, parts []Part) error {
+	if _, _, err := blocks(parts); err != nil {
+		return err
+	}
+	return s.sendWith(ctx, func(c *Client) error { return c.SendParts(ctx, parts) })
 }
 
 // Query is Send plus a wait for the turn's result (Client.Query).

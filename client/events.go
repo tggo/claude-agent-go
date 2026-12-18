@@ -86,6 +86,12 @@ func (c *Client) Send(ctx context.Context, prompt string) error {
 // before it is written, so a Query knows which echo is its own before the
 // CLI can echo it.
 func (c *Client) send(ctx context.Context, prompt string, numbered func(seq int64)) error {
+	return c.sendContent(ctx, prompt, prompt, numbered)
+}
+
+// sendContent writes one user message whose content is a string or content
+// blocks; summary is EventSent.Text.
+func (c *Client) sendContent(ctx context.Context, content any, summary string, numbered func(seq int64)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -106,7 +112,7 @@ func (c *Client) send(ctx context.Context, prompt string, numbered func(seq int6
 	}
 	if err := c.writeLine(userMessage{
 		Type:    "user",
-		Message: userMessageBody{Role: "user", Content: prompt},
+		Message: userMessageBody{Role: "user", Content: content},
 	}); err != nil {
 		c.turnMu.Lock()
 		c.sent--
@@ -119,7 +125,7 @@ func (c *Client) send(ctx context.Context, prompt string, numbered func(seq int6
 		c.turnMu.Unlock()
 		return err
 	}
-	c.enqueue(Event{Kind: EventSent, Text: prompt, Steer: steer})
+	c.enqueue(Event{Kind: EventSent, Text: summary, Steer: steer})
 	c.turnMu.Lock()
 	c.announced = seq
 	c.turnCond.Broadcast()

@@ -58,6 +58,10 @@ type Session interface {
 	ID() string
 	// Send writes a user message and returns without waiting for the reply.
 	Send(ctx context.Context, text string) error
+	// SendParts is Send for a message with images and file references. A
+	// refused part returns an *InputError (ErrInvalidInput) and nothing
+	// is sent; the agent is not started for it.
+	SendParts(ctx context.Context, parts []Part) error
 	// Events replays the events after seq after, then follows new ones (see
 	// EventLog.Follow). A *GapError means the UI must reload history.
 	Events(ctx context.Context, after int64) (<-chan Event, error)

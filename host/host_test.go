@@ -1,7 +1,9 @@
 package host_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -641,5 +643,30 @@ func TestHostSpendCaps(t *testing.T) {
 	}
 	if err := h2.SetMaxCost("zz", 1); !errors.Is(err, host.ErrNotFound) {
 		t.Fatal(err)
+	}
+}
+
+func TestHostSendParts(t *testing.T) {
+	h, made := fakeHost(t, host.Config{})
+	ctx := context.Background()
+	_, _ = h.Create(host.Spec{ID: "a"})
+	if err := h.SendParts(ctx, "a", []host.Part{{File: "x.txt"}, {Image: &host.Image{Data: make([]byte, hosttest.MaxImageBytes+1)}}}); !errors.Is(err, host.ErrInvalidInput) || !strings.Contains(err.Error(), "part 1 refused") {
+		t.Fatal(err)
+	}
+	if err := h.SendParts(ctx, "a", []host.Part{{Text: "see"}, {File: "x.txt"}, {Image: &host.Image{MediaType: "image/png", Data: hosttest.PNG}}}); err != nil {
+		t.Fatal(err)
+	}
+	made["a"].Lock()
+	defer made["a"].Unlock()
+	if m := made["a"].Messages; len(m) != 1 || m[0] != "see @x.txt [image image/png 70 bytes]" {
+		t.Fatalf("messages = %q", m)
+	}
+	if s := (&host.InputError{Part: -1, Reason: "r"}).Error(); s != "host: message refused: r" {
+		t.Fatal(s)
+	}
+	var round host.Part
+	b, _ := json.Marshal(host.Part{Image: &host.Image{MediaType: "image/png", Data: hosttest.PNG}})
+	if err := json.Unmarshal(b, &round); err != nil || !bytes.Equal(round.Image.Data, hosttest.PNG) {
+		t.Fatalf("JSON round trip: %s, %v", b, err)
 	}
 }

@@ -434,6 +434,12 @@ func (h *Host) Send(ctx context.Context, id, text string) error {
 	return h.start(ctx, id, func(s Session) error { return s.Send(ctx, text) }, true)
 }
 
+// SendParts is Send for a message with images and file references (see
+// Session.SendParts).
+func (h *Host) SendParts(ctx context.Context, id string, parts []Part) error {
+	return h.start(ctx, id, func(s Session) error { return s.SendParts(ctx, parts) }, true)
+}
+
 // Reacquire takes a released session back (see Session.Reacquire), making
 // room under MaxLive first.
 func (h *Host) Reacquire(ctx context.Context, id string) error {
