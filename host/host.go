@@ -48,7 +48,7 @@ type Config struct {
 	// host saves a session when it is created, sent to, or stopped.
 	Registry *Registry
 	// OnSaveError gets registry write failures after Create (Create itself
-	// fails on one). Nil drops them.
+	// fails on one), from any goroutine. Nil drops them.
 	OnSaveError func(id string, err error)
 }
 
@@ -89,7 +89,14 @@ type entry struct {
 
 	mu     sync.Mutex
 	active time.Time // last Send/Reacquire through the host
+
+	saveMu    sync.Mutex // one registry write per session at a time
+	stopWatch func()     // ends the watcher (see watch)
 }
+
+// RestartReason is the message on an approval that was pending when the
+// host stopped (or crashed): after the restart it is closed as cancelled.
+const RestartReason = "the host restarted while this waited for an answer; the tool did not run"
 
 // New returns a host; with IdleAfter set it checks for idle sessions in
 // the background until Shutdown. With a Registry it first opens every
@@ -110,7 +117,18 @@ func New(cfg Config) (*Host, error) {
 				continue
 			}
 			s.Log().ResumeAt(rec.NextSeq)
-			h.sessions[rec.Spec.ID] = &entry{spec: rec.Spec, s: s, created: rec.Created, active: rec.LastActive}
+			for _, a := range rec.Pending {
+				a.Outcome, a.Message = "cancelled", RestartReason
+				s.Log().Append(Event{Kind: EventApprovalDone, Approval: &a})
+			}
+			e := &entry{spec: rec.Spec, s: s, created: rec.Created, active: rec.LastActive}
+			if len(rec.Pending) > 0 {
+				if err := h.save(e); err != nil {
+					h.loadErrs = append(h.loadErrs, fmt.Errorf("host: save %s: %w", rec.Spec.ID, err))
+				}
+			}
+			h.sessions[rec.Spec.ID] = e
+			h.watch(e)
 		}
 	}
 	if cfg.IdleAfter > 0 {
@@ -124,17 +142,57 @@ func New(cfg Config) (*Host, error) {
 func (h *Host) LoadErrors() []error { return h.loadErrs }
 
 // save writes e's record, if there is a registry.
-func (h *Host) save(e *entry) error {
+func (h *Host) save(e *entry) error { return h.saveWith(e, nil) }
+
+// saveWith writes e's record with pending as its open approvals (nil: the
+// session's own Pending).
+func (h *Host) saveWith(e *entry, pending []Approval) error {
 	if h.cfg.Registry == nil {
 		return nil
 	}
+	e.saveMu.Lock()
+	defer e.saveMu.Unlock()
 	e.mu.Lock()
 	spec := e.spec
 	e.mu.Unlock()
+	if pending == nil {
+		pending = e.s.Pending()
+	}
 	return h.cfg.Registry.Save(Record{
 		Spec: spec, State: e.s.State(), Created: e.created,
 		LastActive: e.lastActive(), NextSeq: e.s.Log().Last() + 1,
+		Pending: pending,
 	})
+}
+
+// watch saves e whenever an approval opens or settles, a turn ends or the
+// agent exits, so the registry is current even if the host crashes. It runs
+// until e.stopWatch.
+func (h *Host) watch(e *entry) {
+	if h.cfg.Registry == nil {
+		e.stopWatch = func() {}
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	e.stopWatch = func() { cancel(); <-done }
+	go func() {
+		defer close(done)
+		for ctx.Err() == nil {
+			ch, err := e.s.Log().Follow(ctx, e.s.Log().Last())
+			if err != nil {
+				return // the log is closed
+			}
+			for ev := range ch {
+				switch ev.Kind {
+				case EventApproval, EventApprovalDone, EventTurnEnd, EventExited:
+					h.saved(e)
+				}
+			}
+			// The channel ends on ctx, on a closed log, or when this watcher
+			// fell behind; then follow on from the newest event.
+		}
+	}()
 }
 
 // saved is save for after Create: a failure goes to OnSaveError.
@@ -178,6 +236,7 @@ func (h *Host) Create(spec Spec) (Session, error) {
 		return nil, fmt.Errorf("host: save %s: %w", spec.ID, err)
 	}
 	h.sessions[spec.ID] = e
+	h.watch(e)
 	return s, nil
 }
 
@@ -360,6 +419,7 @@ func (h *Host) Remove(id string) error {
 	if e == nil {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
+	e.stopWatch()
 	err := e.s.Close()
 	if h.cfg.Registry != nil {
 		err = errors.Join(err, h.cfg.Registry.Delete(id))
@@ -369,8 +429,10 @@ func (h *Host) Remove(id string) error {
 
 // Shutdown stops every session's agent (a running turn is interrupted and
 // ends cleanly) in parallel, keeping the sessions themselves so they can be
-// opened again after a restart. It waits until all have stopped or ctx
-// ends. After Shutdown the host takes no new sessions or sends.
+// opened again after a restart. Approvals still pending are recorded, so
+// the next host closes them with RestartReason. It waits until all have
+// stopped or ctx ends. After Shutdown the host takes no new sessions or
+// sends.
 func (h *Host) Shutdown(ctx context.Context) error {
 	h.mu.Lock()
 	if h.shutdown {
@@ -389,10 +451,12 @@ func (h *Host) Shutdown(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			e.stopWatch()
+			pending := e.s.Pending() // Stop withdraws them; keep the list
 			if err := e.s.Stop(ctx); err != nil {
 				errs[i] = fmt.Errorf("%s: %w", e.spec.ID, err)
 			}
-			if err := h.save(e); err != nil {
+			if err := h.saveWith(e, pending); err != nil {
 				errs[i] = errors.Join(errs[i], fmt.Errorf("%s: save: %w", e.spec.ID, err))
 			}
 		}()

@@ -2,7 +2,10 @@ package claudehost
 
 import (
 	"context"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -33,14 +36,16 @@ func memoryModel(r fakeapi.Request) fakeapi.Reply {
 
 // claudeOpener opens Claude sessions that run the real claude against a
 // fake API (memoryModel) in a fresh HOME. It skips when claude is absent.
-func claudeOpener(t *testing.T) host.Opener {
+func claudeOpener(t *testing.T) host.Opener { return claudeOpenerWith(t, memoryModel) }
+
+func claudeOpenerWith(t *testing.T, script fakeapi.Script) host.Opener {
 	t.Helper()
 	if _, err := exec.LookPath("claude"); err != nil {
 		t.Skip("claude binary not on PATH")
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	srv := fakeapi.Start(t, memoryModel)
+	srv := fakeapi.Start(t, script)
 	t.Cleanup(func() {
 		if len(srv.Requests()) == 0 {
 			t.Error("claude never reached the fake API")
@@ -202,4 +207,98 @@ func TestHost_RestartKeepsSessions(t *testing.T) {
 		}
 	}
 	t.Logf("both sessions resumed after the restart: %s, %s", words[ids[0]], words[ids[1]])
+}
+
+// markerModel asks, for every "tool Bash" prompt, to run a command that
+// writes marker.txt in the work dir.
+func markerModel(r fakeapi.Request) fakeapi.Reply {
+	prompts, results := 0, 0
+	for _, m := range r.Messages {
+		if m.Role == "user" {
+			prompts += strings.Count(m.Text, "tool Bash")
+			results += len(m.ToolResults)
+		}
+	}
+	if results < prompts {
+		return fakeapi.Tool("Bash", map[string]any{"command": "echo probe > marker.txt"})
+	}
+	return fakeapi.Text("done")
+}
+
+// TestHost_PendingApprovalAcrossRestart (scenario S3): an approval open when
+// the host stops is closed after the restart with a reason, and the command
+// it asked for never ran; only a later approval answered allow runs it.
+func TestHost_PendingApprovalAcrossRestart(t *testing.T) {
+	open := claudeOpenerWith(t, markerModel)
+	reg, err := host.OpenRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	marker := filepath.Join(work, "marker.txt")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	h1 := claudeHost(t, host.Config{Open: open, Registry: reg})
+	s1, err := h1.Create(host.Spec{ID: client.NewSessionID(), WorkDir: work, Model: "haiku"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := s1.ID()
+	ch, _ := s1.Events(ctx, 0)
+	if err := h1.Send(ctx, id, "tool Bash: write the marker"); err != nil {
+		t.Fatal(err)
+	}
+	var asked *host.Approval
+	for e := range ch {
+		if e.Kind == host.EventApproval {
+			asked = e.Approval
+			break
+		}
+	}
+	if asked == nil || asked.Tool != "Bash" {
+		t.Fatalf("approval = %+v", asked)
+	}
+	if err := h1.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("the command ran without an allow")
+	}
+
+	h2 := claudeHost(t, host.Config{Open: open, Registry: reg})
+	s2, err := h2.Get(id)
+	if err != nil {
+		t.Fatal(err, h2.LoadErrors())
+	}
+	evs, _ := s2.Log().Since(s2.Log().Last() - 1)
+	if len(evs) != 1 || evs[0].Approval == nil || evs[0].Approval.ID != asked.ID || evs[0].Approval.Outcome != "cancelled" || evs[0].Approval.Message != host.RestartReason {
+		t.Fatalf("after restart the approval is %+v", evs)
+	}
+	if err := s2.Approve(ctx, asked.ID, host.Decision{Allow: true}); !errors.Is(err, host.ErrUnknownApproval) {
+		t.Fatalf("the old approval can still be answered: %v", err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("the command ran after the restart without an allow")
+	}
+
+	// Asked again and answered allow, it runs.
+	ch, _ = s2.Events(ctx, s2.Log().Last())
+	if err := h2.Send(ctx, id, "tool Bash: write the marker now"); err != nil {
+		t.Fatal(err)
+	}
+	for e := range ch {
+		if e.Kind == host.EventApproval {
+			if err := s2.Approve(ctx, e.Approval.ID, host.Decision{Allow: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if e.Kind == host.EventTurnEnd {
+			break
+		}
+	}
+	if b, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(b)) != "probe" {
+		t.Fatalf("marker after allow: %q %v", b, err)
+	}
+	t.Logf("closed after restart: %s; marker written only after a new allow", evs[0].Approval.Message)
 }

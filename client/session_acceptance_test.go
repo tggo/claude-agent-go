@@ -431,3 +431,45 @@ func TestSession_QueryRightAfterSend(t *testing.T) {
 	waitFor(t, "idle", func() bool { return !s.Busy() })
 	t.Logf("events: %s", log.kinds())
 }
+
+// TestSession_StopDuringTurn: Stop interrupts a running turn and returns no
+// error, although the CLI exits 1 after an interrupted turn; an idle Stop
+// exits 0. The session resumes on the next Query.
+func TestSession_StopDuringTurn(t *testing.T) {
+	env := fakeClaude(t, func(r fakeapi.Request) fakeapi.Reply {
+		if strings.Contains(r.Last().Text, "slow") && len(r.Last().ToolResults) == 0 {
+			return fakeapi.Tool("Bash", map[string]any{"command": "sleep 30"})
+		}
+		return fakeapi.Text("ok")
+	})
+	var log eventLog
+	s, err := OpenSession(SessionConfig{Config: Config{
+		Model: "haiku", WorkDir: t.TempDir(), Env: env, SkipPermissions: true, OnEvent: log.add,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := s.Send(ctx, "slow"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the tool call", func() bool { return strings.Contains(log.kinds(), "assistant") })
+	start := time.Now()
+	if err := s.Stop(ctx); err != nil {
+		t.Fatalf("Stop during a turn = %v", err)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Fatalf("Stop took %v", d)
+	}
+	if s.Running() {
+		t.Fatal("still running")
+	}
+	if turn, err := s.Query(ctx, "hi", nil); err != nil || turn.Text != "ok" {
+		t.Fatalf("after Stop: %+v %v", turn, err)
+	}
+	if err := s.Stop(ctx); err != nil {
+		t.Fatalf("idle Stop = %v", err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -420,8 +421,13 @@ func TestHostRestartFromRegistry(t *testing.T) {
 	if _, err := h2.Create(host.Spec{ID: "c"}); err == nil {
 		t.Fatal("Create with an unwritable registry")
 	}
+	var mu sync.Mutex
 	var got []string
-	h3, _ := host.New(host.Config{Open: open, Registry: reg, OnSaveError: func(id string, err error) { got = append(got, id) }})
+	h3, _ := host.New(host.Config{Open: open, Registry: reg, OnSaveError: func(id string, err error) {
+		mu.Lock()
+		got = append(got, id)
+		mu.Unlock()
+	}})
 	defer h3.Shutdown(ctx)
 	_ = os.MkdirAll(dir, 0o700)
 	if _, err := h3.Create(host.Spec{ID: "d"}); err != nil {
@@ -429,7 +435,90 @@ func TestHostRestartFromRegistry(t *testing.T) {
 	}
 	_ = os.RemoveAll(dir)
 	_ = h3.Send(ctx, "d", "x")
+	mu.Lock()
+	defer mu.Unlock()
 	if len(got) == 0 || got[0] != "d" {
 		t.Fatalf("OnSaveError got %v", got)
+	}
+}
+
+func waitApproval(t *testing.T, s host.Session) host.Approval {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for len(s.Pending()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no pending approval")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return s.Pending()[0]
+}
+
+func recordOf(t *testing.T, reg *host.Registry, id string) host.Record {
+	t.Helper()
+	recs, _ := reg.Load()
+	for _, r := range recs {
+		if r.Spec.ID == id {
+			return r
+		}
+	}
+	t.Fatalf("no record for %s", id)
+	return host.Record{}
+}
+
+// An approval open when the host stops, by Shutdown or by a crash, is
+// closed after the restart as cancelled, with RestartReason: never allowed,
+// never left hanging.
+func TestHostPendingApprovalAcrossRestart(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		t.Run(map[bool]string{false: "shutdown", true: "crash"}[crash], func(t *testing.T) {
+			reg, _ := host.OpenRegistry(t.TempDir())
+			open := func(spec host.Spec) (host.Session, error) { return hosttest.New(spec.ID), nil }
+			ctx := context.Background()
+			h1, _ := host.New(host.Config{Open: open, Registry: reg})
+			defer h1.Shutdown(ctx)
+			s1, _ := h1.Create(host.Spec{ID: "a"})
+			if err := h1.Send(ctx, "a", "tool Bash"); err != nil {
+				t.Fatal(err)
+			}
+			a := waitApproval(t, s1)
+			if crash {
+				// The watcher wrote the pending approval when it opened.
+				deadline := time.Now().Add(5 * time.Second)
+				for len(recordOf(t, reg, "a").Pending) == 0 {
+					if time.Now().After(deadline) {
+						t.Fatal("pending approval never saved")
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			} else {
+				if err := h1.Shutdown(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if p := recordOf(t, reg, "a").Pending; len(p) != 1 || p[0].ID != a.ID {
+					t.Fatalf("record pending = %+v", p)
+				}
+			}
+
+			h2, _ := host.New(host.Config{Open: open, Registry: reg})
+			defer h2.Shutdown(ctx)
+			s2, _ := h2.Get("a")
+			evs, err := s2.Log().Since(s2.Log().Last() - 1)
+			if err != nil || len(evs) != 1 || evs[0].Kind != host.EventApprovalDone {
+				t.Fatalf("after restart: %+v %v", evs, err)
+			}
+			if d := evs[0].Approval; d.ID != a.ID || d.Outcome != "cancelled" || d.Message != host.RestartReason {
+				t.Fatalf("closed as %+v", d)
+			}
+			if len(s2.Pending()) != 0 {
+				t.Fatal("pending after restart")
+			}
+			if err := s2.Approve(ctx, a.ID, host.Decision{Allow: true}); !errors.Is(err, host.ErrUnknownApproval) {
+				t.Fatalf("Approve of the old request = %v", err)
+			}
+			if p := recordOf(t, reg, "a").Pending; len(p) != 0 {
+				t.Fatalf("record still pending: %+v", p)
+			}
+		})
 	}
 }

@@ -21,6 +21,10 @@ type Record struct {
 	// NextSeq is the seq the session's next event gets, so a UI's cursor
 	// from before a restart is never matched by a new event.
 	NextSeq int64 `json:"next_seq"`
+	// Pending are the approvals that waited for an answer when the record
+	// was written. A host that starts from this record closes them with a
+	// reason: the agent that asked is gone, and its tool did not run.
+	Pending []Approval `json:"pending,omitempty"`
 }
 
 // Registry keeps one JSON file per session in a directory, written

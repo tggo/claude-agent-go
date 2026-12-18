@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -304,7 +305,8 @@ func (s *Session) stop(ctx context.Context, why string) error {
 	c := s.cur.Swap(nil)
 	var err error
 	if c != nil && !isDone(c) {
-		if c.Busy() {
+		interrupted := c.Busy()
+		if interrupted {
 			ictx, cancel := context.WithTimeout(ctx, interruptWait)
 			if c.Interrupt(ictx) == nil {
 				for c.Busy() && ictx.Err() == nil {
@@ -315,6 +317,12 @@ func (s *Session) stop(ctx context.Context, why string) error {
 		}
 		c.enqueue(Event{Kind: EventStopped, Text: why}) // in order, before EventExited
 		err = c.Close()
+		// The CLI exits 1 after an interrupted turn (verified on 2.1.352):
+		// that is the stop working, not a failure.
+		var exit *exec.ExitError
+		if interrupted && errors.As(err, &exit) {
+			err = nil
+		}
 	} else if c != nil {
 		_ = c.Close()
 	}
