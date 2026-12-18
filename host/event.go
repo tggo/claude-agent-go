@@ -1,0 +1,109 @@
+// Package host keeps many long-lived agent sessions in one process for a
+// host that serves them to a chat UI: a provider-neutral Session interface,
+// events with sequence numbers a reconnecting UI can resume from, and (in
+// later steps) a pool, a durable registry and per-session limits.
+//
+// Nothing here is specific to Claude: the client package adapts a
+// client.Session to it, and a test fake implements it in memory.
+package host
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// EventKind names what an Event reports. The set is stable: a UI may switch
+// on it, and an unknown kind should be shown raw or skipped.
+type EventKind string
+
+const (
+	// EventSent: a user message was written to the agent (Text).
+	EventSent EventKind = "sent"
+	// EventAccepted: the agent took a sent message into a turn (Text);
+	// Steer is true when it joined the running turn.
+	EventAccepted EventKind = "accepted"
+	// EventText: assistant text (Text).
+	EventText EventKind = "text"
+	// EventToolUse / EventToolResult: a tool call and its result (Tool).
+	EventToolUse    EventKind = "tool_use"
+	EventToolResult EventKind = "tool_result"
+	// EventTurnEnd: a turn ended (Turn).
+	EventTurnEnd EventKind = "turn_end"
+	// EventApproval: the agent waits for a decision (Approval); answer it
+	// with Session.Approve and its Approval.ID.
+	EventApproval EventKind = "approval"
+	// EventApprovalDone: that request is settled (Approval.Outcome).
+	EventApprovalDone EventKind = "approval_done"
+	// EventStarted / EventStopped / EventExited: the agent process started
+	// (Resumed), is being stopped on purpose (Text: idle, release, close),
+	// or ended (Err).
+	EventStarted EventKind = "started"
+	EventStopped EventKind = "stopped"
+	EventExited  EventKind = "exited"
+	// EventOther: a provider line with no neutral kind; see Raw.
+	EventOther EventKind = "other"
+)
+
+// Event is one entry of a session's event stream. It round-trips through
+// JSON, so it can be sent to a UI or written to disk as is.
+type Event struct {
+	// Seq is set by the EventLog: 1, 2, 3... per session, never reused.
+	Seq      int64       `json:"seq"`
+	Time     time.Time   `json:"time"`
+	Kind     EventKind   `json:"kind"`
+	Text     string      `json:"text,omitempty"`
+	Steer    bool        `json:"steer,omitempty"`
+	Resumed  bool        `json:"resumed,omitempty"`
+	Tool     *ToolCall   `json:"tool,omitempty"`
+	Approval *Approval   `json:"approval,omitempty"`
+	Turn     *TurnResult `json:"turn,omitempty"`
+	Err      string      `json:"error,omitempty"`
+	// Raw is the provider's own record of the event (for Claude: the
+	// stream-json line), for a UI that wants more than the neutral fields.
+	Raw json.RawMessage `json:"raw,omitempty"`
+}
+
+// ToolCall is a tool call (EventToolUse) or its result (EventToolResult).
+type ToolCall struct {
+	ID      string          `json:"id"`
+	Name    string          `json:"name,omitempty"`
+	Input   json.RawMessage `json:"input,omitempty"`
+	Output  string          `json:"output,omitempty"`
+	IsError bool            `json:"is_error,omitempty"`
+}
+
+// Approval is a request for a decision: may a tool run, or an answer to a
+// question the agent asked.
+type Approval struct {
+	ID          string          `json:"id"` // what Session.Approve takes
+	Tool        string          `json:"tool"`
+	Description string          `json:"description,omitempty"`
+	Input       json.RawMessage `json:"input,omitempty"`
+	// Outcome is set on EventApprovalDone: allow, deny, timeout, cancelled
+	// or error. Never allow unless someone answered allow.
+	Outcome string `json:"outcome,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// TurnResult closes a turn.
+type TurnResult struct {
+	IsError bool    `json:"is_error,omitempty"`
+	CostUSD float64 `json:"cost_usd,omitempty"`
+	Model   string  `json:"model,omitempty"`
+	Text    string  `json:"text,omitempty"`
+}
+
+// size is a rough byte count of an event, for the log's size bound.
+func (e *Event) size() int {
+	n := 64 + len(e.Text) + len(e.Err) + len(e.Raw)
+	if e.Tool != nil {
+		n += len(e.Tool.ID) + len(e.Tool.Name) + len(e.Tool.Input) + len(e.Tool.Output)
+	}
+	if e.Approval != nil {
+		n += len(e.Approval.ID) + len(e.Approval.Tool) + len(e.Approval.Description) + len(e.Approval.Input) + len(e.Approval.Message)
+	}
+	if e.Turn != nil {
+		n += len(e.Turn.Model) + len(e.Turn.Text)
+	}
+	return n
+}
