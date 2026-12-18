@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tggo/claude-agent-go/budget"
+	"github.com/tggo/claude-agent-go/workspace"
 )
 
 // Spec describes a session to open. It is plain data (JSON) so a registry
@@ -31,6 +32,10 @@ type Spec struct {
 	// cap). Once reached, Send and Compact are refused with a
 	// *SpendCapError; a turn already running is not stopped.
 	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
+	// Worktree, when set, makes Create check out a git worktree for the
+	// session and use it as WorkDir (see Worktree). Remove deletes it again
+	// only if it holds no uncommitted changes and no commits of its own.
+	Worktree *Worktree `json:"worktree,omitempty"`
 }
 
 // Opener opens a session from its Spec without starting the agent (the
@@ -60,6 +65,9 @@ type Config struct {
 	// it is exceeded the host refuses new turns in every session with a
 	// *SpendCapError. A running turn is not stopped.
 	Budget *budget.Tracker
+	// WorktreeDir is where Spec.Worktree checkouts go. Default: a
+	// "<repo>-sessions" folder next to each repo.
+	WorktreeDir string
 }
 
 // ErrSpendCap: a spend cap is reached; the host starts no new turn.
@@ -335,8 +343,16 @@ func (h *Host) Create(spec Spec) (Session, error) {
 	}
 	h.mu.Unlock()
 
+	undo := func() {}
+	if spec.Worktree != nil {
+		var err error
+		if spec, undo, err = addWorktree(context.Background(), h.cfg.WorktreeDir, spec); err != nil {
+			return nil, err
+		}
+	}
 	s, err := h.cfg.Open(spec)
 	if err != nil {
+		undo()
 		return nil, err
 	}
 	spec.ID = s.ID()
@@ -345,6 +361,7 @@ func (h *Host) Create(spec Spec) (Session, error) {
 	defer h.mu.Unlock()
 	if _, ok := h.sessions[spec.ID]; ok || h.shutdown {
 		_ = s.Close()
+		undo()
 		if h.shutdown {
 			return nil, ErrShutdown
 		}
@@ -353,6 +370,7 @@ func (h *Host) Create(spec Spec) (Session, error) {
 	e := newEntry(spec, s, now, now, 0)
 	if err := h.save(e); err != nil {
 		_ = s.Close()
+		undo()
 		return nil, fmt.Errorf("host: save %s: %w", spec.ID, err)
 	}
 	h.sessions[spec.ID] = e
@@ -605,8 +623,36 @@ func (h *Host) Remove(id string) error {
 	if h.cfg.Registry != nil {
 		err = errors.Join(err, h.cfg.Registry.Delete(id))
 	}
+	if w := e.spec.Worktree; w != nil {
+		ctx := context.Background()
+		if why := worktreeBusy(ctx, w); why != "" {
+			err = errors.Join(err, &WorktreeKeptError{Dir: w.Dir, Branch: w.Branch, Reason: why})
+		} else {
+			git := workspace.New("", nil)
+			if _, e := git.RunGit(ctx, w.Repo, "worktree", "remove", w.Dir); e != nil {
+				err = errors.Join(err, e)
+			} else if _, e := git.RunGit(ctx, w.Repo, "branch", "-d", w.Branch); e != nil {
+				err = errors.Join(err, e)
+			}
+		}
+	}
 	return err
 }
+
+// ErrWorktreeKept: Remove removed the session but left its worktree,
+// because the worktree holds work (see WorktreeKeptError).
+var ErrWorktreeKept = errors.New("host: worktree kept")
+
+// WorktreeKeptError says which worktree Remove left and why.
+type WorktreeKeptError struct {
+	Dir, Branch, Reason string
+}
+
+func (e *WorktreeKeptError) Error() string {
+	return fmt.Sprintf("host: worktree %s (branch %s) kept: %s", e.Dir, e.Branch, e.Reason)
+}
+
+func (e *WorktreeKeptError) Is(target error) bool { return target == ErrWorktreeKept }
 
 // Shutdown stops every session's agent (a running turn is interrupted and
 // ends cleanly) in parallel, keeping the sessions themselves so they can be

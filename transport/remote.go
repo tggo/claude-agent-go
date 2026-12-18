@@ -48,6 +48,10 @@ type Remote struct {
 	// Client is the HTTP client; nil means one with no overall timeout
 	// (runs are long; cancel through the context).
 	Client *http.Client
+	// KeepsSessions says the server keeps transcripts between runs (a
+	// runserver over Local does; one with a sandbox per run does not), so
+	// --resume works. It is only reported (Capabilities), not checked.
+	KeepsSessions bool
 }
 
 var _ Starter = Remote{}

@@ -42,6 +42,22 @@ type Decision struct {
 // was, already answered, timed out, or withdrawn by the agent).
 var ErrUnknownApproval = errors.New("host: no such pending approval")
 
+// ErrUnsupported: the session's transport cannot do what the host needs
+// (see UnsupportedError).
+var ErrUnsupported = errors.New("host: not supported by the transport")
+
+// UnsupportedError names what a transport cannot do.
+type UnsupportedError struct {
+	Transport string
+	What      string
+}
+
+func (e *UnsupportedError) Error() string {
+	return "host: transport " + e.Transport + " cannot " + e.What
+}
+
+func (e *UnsupportedError) Is(target error) bool { return target == ErrUnsupported }
+
 // ErrHeld: someone else holds the session. Implementations wrap it in their
 // own error type; test it with errors.Is.
 var ErrHeld = errors.New("host: session is held elsewhere")

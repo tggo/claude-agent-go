@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/tggo/claude-agent-go/transport"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -236,3 +237,24 @@ func describe(e host.Event) string {
 }
 
 func jsonNum(f float64) string { b, _ := json.Marshal(f); return string(b) }
+
+func TestOpenChecksCapabilities(t *testing.T) {
+	ws := t.TempDir()
+	_, err := Open(Config{SessionConfig: client.SessionConfig{Config: client.Config{WorkDir: ws, Transport: transport.DockerRun{Image: "x"}}}})
+	if !errors.Is(err, host.ErrUnsupported) || !strings.Contains(err.Error(), "transport.DockerRun cannot resume") {
+		t.Fatalf("DockerRun: %v", err)
+	}
+	s, err := Open(Config{AllowNoResume: true, SessionConfig: client.SessionConfig{Config: client.Config{WorkDir: ws, Transport: transport.DockerRun{Image: "x"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	home := t.TempDir()
+	c := Capabilities(client.Config{WorkDir: ws, Env: []string{"HOME=" + home}})
+	if c.TranscriptDir != transport.LocalTranscriptDir(home, ws) {
+		t.Fatalf("HOME from Env not used: %+v", c)
+	}
+	if c := Capabilities(client.Config{WorkDir: ws, Transport: transport.SSH{}, Env: []string{"HOME=" + home}}); c.TranscriptDir != "" {
+		t.Fatalf("remote HOME taken as local: %+v", c)
+	}
+}

@@ -9,6 +9,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"github.com/tggo/claude-agent-go/transport"
 	"strings"
 	"sync"
 
@@ -25,6 +27,16 @@ type Config struct {
 	client.SessionConfig
 	// LogEvents and LogBytes bound the event log (0 = host defaults).
 	LogEvents, LogBytes int
+
+	// Open refuses a transport that cannot resume a conversation in a later
+	// process (transport.Capabilities.Resume), because a host restarts
+	// agents with --resume. AllowNoResume opens it anyway: every restart
+	// then starts the conversation over.
+	AllowNoResume bool
+	// With LockDir empty the session is locked next to its transcript
+	// (Capabilities.TranscriptDir), when that is on this machine. NoLock
+	// turns that off.
+	NoLock bool
 }
 
 // Session is a Claude session behind host.Session.
@@ -54,6 +66,13 @@ func Open(cfg Config) (*Session, error) {
 	sc := cfg.SessionConfig
 	if sc.CanUseTool != nil || sc.OnAskUser != nil {
 		return nil, errors.New("claudehost: approvals go through Session.Approve; leave CanUseTool and OnAskUser nil")
+	}
+	caps := Capabilities(sc.Config)
+	if !caps.Resume && !cfg.AllowNoResume {
+		return nil, &host.UnsupportedError{Transport: fmt.Sprintf("%T", sc.Transport), What: "resume a conversation in a later process (for a sandbox: add a transport.SessionMount)"}
+	}
+	if sc.LockDir == "" && !cfg.NoLock {
+		sc.LockDir = caps.TranscriptDir
 	}
 	if sc.ApprovalTimeout == 0 {
 		sc.ApprovalTimeout = client.NoTimeout
@@ -100,6 +119,21 @@ func (s *Session) started(err error) error {
 
 func (s *Session) Send(ctx context.Context, text string) error {
 	return s.started(s.cs.Send(ctx, text))
+}
+
+// Capabilities are the transport's (transport.CapabilitiesOf) for this
+// config; for a local CLI with HOME set in Env the transcripts are under
+// that HOME.
+func Capabilities(c client.Config) transport.Capabilities {
+	caps := transport.CapabilitiesOf(c.Transport, c.WorkDir)
+	if _, local := c.Transport.(transport.Local); c.Transport == nil || local {
+		for _, kv := range c.Env {
+			if home, ok := strings.CutPrefix(kv, "HOME="); ok {
+				caps.TranscriptDir = transport.LocalTranscriptDir(home, c.WorkDir)
+			}
+		}
+	}
+	return caps
 }
 
 func (s *Session) SendParts(ctx context.Context, parts []host.Part) error {
