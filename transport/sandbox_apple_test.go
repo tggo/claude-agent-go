@@ -68,8 +68,8 @@ run)
   if [ -n "$detached" ]; then
     [ -e "$S/fail-run" ] && { echo "Error: run boom" >&2; exit 1; }
     printf '%s' "$GATEWAY_ROUTES" > "$S/routes-env"
-    printf '{"configuration":{"labels":{"cag.cfg":"%s"}},"id":"%s","status":{"state":"running","networks":[{"network":"default","ipv4Address":"192.168.64.9/24"},{"network":"%s","ipv4Address":"%s"}]}}' \
-      "$cfg" "$name" "$net" "${FAKE_GW_IP:-192.168.128.7/24}" > "$S/c-$name.json"
+    printf '{"configuration":{"labels":{"cag.cfg":"%s"}},"id":"%s","status":{"state":"running","networks":[{"network":"default","ipv4Address":"10.88.1.9/24"},{"network":"%s","ipv4Address":"%s"}]}}' \
+      "$cfg" "$name" "$net" "${FAKE_GW_IP:-10.88.0.7/24}" > "$S/c-$name.json"
     echo "$name"
   else
     echo "agent-out"
@@ -232,7 +232,7 @@ func TestAppleRunArgvAllow(t *testing.T) {
 	a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
 	a.Sandbox.User = "1000:1001"
 	a.Routes = []GatewayRoute{AnthropicRoute("real-key")}
-	argv, _, err := a.runArgv(normalized(t, a), []string{"-p", "x"}, CommandOpts{}, "r2", "192.168.128.7")
+	argv, _, err := a.runArgv(normalized(t, a), []string{"-p", "x"}, CommandOpts{}, "r2", "10.88.0.7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +242,8 @@ func TestAppleRunArgvAllow(t *testing.T) {
 	}
 	for _, want := range []struct{ k, v string }{
 		{"--network", "unit-net"}, {"-u", "0"}, {"--entrypoint", "sh"},
-		{"-e", "HTTPS_PROXY=http://192.168.128.7:3128"}, {"-e", "NO_PROXY=192.168.128.7"},
-		{"-e", "ANTHROPIC_BASE_URL=http://192.168.128.7:3128/r/anthropic"},
+		{"-e", "HTTPS_PROXY=http://10.88.0.7:3128"}, {"-e", "NO_PROXY=10.88.0.7"},
+		{"-e", "ANTHROPIC_BASE_URL=http://10.88.0.7:3128/r/anthropic"},
 		{"-e", "ANTHROPIC_API_KEY=sk-ant-placeholder-gateway-injects"},
 		{"--cap-add", "NET_ADMIN"}, {"--cap-add", "SETUID"}, {"--cap-add", "SETGID"}, {"--cap-add", "SETPCAP"},
 	} {
@@ -267,7 +267,7 @@ func TestAppleRunArgvAllow(t *testing.T) {
 	if !(0 < iPath && iPath < iCd && iCd < iIP && iIP < iSetpriv && iSetpriv < iRestore) {
 		t.Errorf("lock-down script order wrong (PATH %d, cd %d, ip %d, setpriv %d, restore %d):\n%s", iPath, iCd, iIP, iSetpriv, iRestore, script)
 	}
-	for _, want := range []string{"ip route flush dev eth0", "ip route add 192.168.128.7/32 dev eth0", "--reuid=1000 --regid=1001", "--no-new-privs", "--bounding-set=-all", "set -e"} {
+	for _, want := range []string{"ip route flush dev eth0", "ip route add 10.88.0.7/32 dev eth0", "--reuid=1000 --regid=1001", "--no-new-privs", "--bounding-set=-all", "set -e"} {
 		if !strings.Contains(script, want) {
 			t.Errorf("lock-down script lacks %q:\n%s", want, script)
 		}
@@ -291,7 +291,7 @@ func TestAppleRunArgvClone(t *testing.T) {
 			a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com"}}
 		}
 		s := normalized(t, a)
-		argv, _, err := a.runArgv(s, []string{"-p", "x"}, CommandOpts{WorkDir: "/ignored"}, "r3", "192.168.128.7")
+		argv, _, err := a.runArgv(s, []string{"-p", "x"}, CommandOpts{WorkDir: "/ignored"}, "r3", "10.88.0.7")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,7 +365,7 @@ func TestAppleUpCreatesAndReuses(t *testing.T) {
 	a.Routes = []GatewayRoute{AnthropicRoute("super-secret-key")}
 	ctx := context.Background()
 	ip, err := a.up(ctx)
-	if err != nil || ip != "192.168.128.7" {
+	if err != nil || ip != "10.88.0.7" {
 		t.Fatalf("up: %q %v", ip, err)
 	}
 	var run []string
@@ -714,7 +714,7 @@ func TestAppleUpProbesGateway(t *testing.T) {
 	if _, err := a.up(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if gotAddr != "192.168.128.7:3128" || gotTarget != "example.com:443" {
+	if gotAddr != "10.88.0.7:3128" || gotTarget != "example.com:443" {
 		t.Errorf("probe(%q, %q)", gotAddr, gotTarget)
 	}
 	a.probe = func(context.Context, string, string) error { return errors.New("no egress") }
@@ -746,12 +746,12 @@ func TestAppleRunArgvMCPGatewayByIP(t *testing.T) {
 	a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
 	a.Routes = routes
 	in := []string{"-p", "x", "--mcp-config", cfg}
-	argv, _, err := a.runArgv(normalized(t, a), in, CommandOpts{}, "r3", "192.168.128.7")
+	argv, _, err := a.runArgv(normalized(t, a), in, CommandOpts{}, "r3", "10.88.0.7")
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(argv, "\n")
-	if !strings.Contains(joined, "http://192.168.128.7:3128/r/mcp-kb/") || strings.Contains(joined, "http://gateway:3128") {
+	if !strings.Contains(joined, "http://10.88.0.7:3128/r/mcp-kb/") || strings.Contains(joined, "http://gateway:3128") {
 		t.Fatalf("MCP URL not pointed at the gateway IP:\n%s", joined)
 	}
 	if strings.Contains(joined, "secret-tok") {
@@ -766,19 +766,19 @@ func TestAppleRunArgvForwards(t *testing.T) {
 	a, _ := fakeContainer(t)
 	a.Sandbox.Network = Network{Mode: NetAllow, Allow: []string{"example.com:443"}}
 	a.Sandbox.User = "1000:1001"
-	a.Forwards = []TCPForward{{Name: "test-mongo", Port: 27017, Target: "192.168.64.1:55013"}}
-	argv, _, err := a.runArgv(normalized(t, a), []string{"-p", "x"}, CommandOpts{}, "r3", "192.168.128.7")
+	a.Forwards = []TCPForward{{Name: "test-mongo", Port: 27017, Target: "10.0.0.1:55013"}}
+	argv, _, err := a.runArgv(normalized(t, a), []string{"-p", "x"}, CommandOpts{}, "r3", "10.88.0.7")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasPair(argv, "-e", "SANDBOX_FWD_TEST_MONGO=192.168.128.7:27017") {
+	if !hasPair(argv, "-e", "SANDBOX_FWD_TEST_MONGO=10.88.0.7:27017") {
 		t.Errorf("the agent is not told where the forward is:\n%s", strings.Join(argv, "\n"))
 	}
 	if strings.Contains(strings.Join(argv, " "), "55013") {
 		t.Error("the agent must not see the target, only the gateway's address")
 	}
 	script := argv[indexOf(argv, "img:1")+2]
-	if !strings.Contains(script, "ip route add 192.168.128.7/32 dev eth0") || strings.Count(script, "ip route add") != 1 {
+	if !strings.Contains(script, "ip route add 10.88.0.7/32 dev eth0") || strings.Count(script, "ip route add") != 1 {
 		t.Errorf("forwards must not add routes: still one route to the gateway:\n%s", script)
 	}
 }

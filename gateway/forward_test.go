@@ -91,7 +91,7 @@ func TestCheckForwards_RefusesBadConfig(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if err := CheckForwards([]Forward{{Name: "mongo", Port: 27017, Target: "192.168.64.1:55013"}}); err != nil {
+	if err := CheckForwards([]Forward{{Name: "mongo", Port: 27017, Target: "10.0.0.1:55013"}}); err != nil {
 		t.Fatal(err)
 	}
 }

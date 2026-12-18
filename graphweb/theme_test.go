@@ -131,14 +131,14 @@ func TestBasePathMounts(t *testing.T) {
 }
 
 func TestAllowedLANHost(t *testing.T) {
-	s := replaySrv(t, WithAllowedHosts("192.168.88.210", "Runs.Example.LAN:8080"))
+	s := replaySrv(t, WithAllowedHosts("10.0.0.5", "Runs.Example.LAN:8080"))
 	ts := newTS(t, s)
 	for host, want := range map[string]int{
-		"192.168.88.210:8090": 200,
-		"192.168.88.210":      200,
+		"10.0.0.5:8090":       200,
+		"10.0.0.5":            200,
 		"runs.example.lan":    200,
 		"RUNS.example.lan:99": 200,
-		"192.168.88.211:8090": 403,
+		"10.0.0.6:8090":       403,
 		"evil.example":        403,
 	} {
 		assert.Equal(t, want, do(t, "GET", ts.URL+"/", "", map[string]string{"Host": host}).StatusCode, host)

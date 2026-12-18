@@ -22,7 +22,7 @@ import (
 type Forward struct {
 	Name   string `json:"name"`   // [a-z0-9-]+, e.g. "mongo"; for logs and env names
 	Port   int    `json:"port"`   // port the gateway listens on, 1-65535
-	Target string `json:"target"` // host:port the gateway dials, e.g. "192.168.64.1:55013"
+	Target string `json:"target"` // host:port the gateway dials, e.g. "10.0.0.1:55013"
 }
 
 var forwardName = regexp.MustCompile(`^[a-z0-9-]{1,36}$`)

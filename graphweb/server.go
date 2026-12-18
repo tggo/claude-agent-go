@@ -176,7 +176,7 @@ func WithJournal(path string) Option { return func(c *config) { c.journal = path
 func WithHistory(path string) Option { return func(c *config) { c.history = path } }
 
 // WithAllowedHosts accepts extra Host header names, for when the server is
-// deliberately exposed beyond loopback: a LAN address ("192.168.88.210") or a
+// deliberately exposed beyond loopback: a LAN address ("10.0.0.5") or a
 // name ("runs.example.lan"). A port, brackets and case are ignored.
 func WithAllowedHosts(hosts ...string) Option {
 	return func(c *config) { c.allowedHosts = append(c.allowedHosts, hosts...) }

@@ -13,7 +13,7 @@
 // .env in the working directory (else the repo root's; override with -env) is
 // loaded, allowlisted keys only (it is gitignored):
 //
-//	ANTHROPIC_BASE_URL=https://cerber.ihatebot.com
+//	ANTHROPIC_BASE_URL=https://llm-proxy.example
 //	ANTHROPIC_API_KEY=...
 //	PIZZA_MODEL=claude-haiku-5-5
 //

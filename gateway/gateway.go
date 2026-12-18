@@ -11,7 +11,7 @@
 //     the real key never enters the sandbox: not in env, not on disk.
 //
 // It is a port of iamhero's cmd/egress-proxy plus secret injection, the
-// same idea as the sbx proxy that substitutes GitHub tokens in padawan.
+// same idea as an sbx proxy that substitutes GitHub tokens.
 package gateway
 
 import (

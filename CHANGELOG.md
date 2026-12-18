@@ -7,8 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-18
+
+Long-lived sessions and a session host. Checked against Claude Code CLI 2.1.352.
+
 ### Added
-- `gateway.Config.PublicOnly` (env `GATEWAY_PUBLIC_ONLY=1` for `cag-gateway`, `DockerSandbox.GatewayPublicOnly`, `AppleSandbox.GatewayPublicOnly`): the gateway refuses to connect to an address that is not on the public internet (loopback, private, link-local, CGNAT, reserved, NAT64, 6to4). The check is the dialer's `Control`, on the address actually dialled, for route upstreams and CONNECT tunnels, so a host name that resolves to an internal address after it was configured (DNS rebinding) gets nowhere. TCP forwards are not affected. Off by default. Route upstreams now use the gateway's own transport, not `http.DefaultTransport`. With `PublicOnly` on, route upstreams are reached directly and never through `HTTP_PROXY`/`HTTPS_PROXY`: through a proxy the dial goes to the proxy, so the check would see the proxy's address and not the target's. CONNECT tunnels never used a proxy. Without `PublicOnly` the proxy environment is honoured as before. Rebuild the gateway image to use it.
 - `client.Config`: `SessionID` (`--session-id`), `Resume` (`--resume`) and `ForkSession` (`--fork-session`). A host can start a session under an id it chose and reopen it after its own restart. `client.NewSessionID()` makes a UUID; `New` rejects a non-UUID id, `ForkSession` without `Resume`, and `SessionID` with `Resume` without a fork.
 - `client.Client.Send`: writes a user message and returns at once. Sent while a turn runs, the CLI hands it to the model at the next step of that turn, which ends with one result for both; a turn with no step left does not take it, and it becomes a turn of its own (checked on CLI 2.1.352; see `EventAccepted`). `Busy()` says whether a turn is running or a message waits for one.
 - `client.Config.OnEvent`: one ordered stream of `client.Event` for the whole life of the process (`EventSent`, `EventStream` for every CLI line, `EventExited`), also between turns.
@@ -35,9 +38,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `client.EventAccepted`: the CLI took a sent message into a turn; `Steer` says whether it joined the running turn or started a new one. The client runs the CLI with `--replay-user-messages` and counts turns by these echoes, so `Busy` stays true while a sent message waits for its turn, and a `Query` never answers with the result of an earlier turn (before, `Send` then `Query` right after it returned the first message's answer). `claudecli.StreamEvent.IsReplay` marks the echo lines. A CLI that does not echo gets the old accounting (write → next result).
 
 ### Changed
-- `client.Client.Query` is `Send` plus a wait for the result of the turn that holds its message. Lines that arrive between two `Query` calls no longer land in the next `Turn.Events`; they go to `OnEvent` only. With a CLI that echoes, `Turn.Events` start at the echo of the prompt (a later turn's `system/init` comes before it).
+- **Behavior change:** `client.Client.Query` is `Send` plus a wait for the result of the turn that holds its message. Lines that arrive between two `Query` calls no longer land in the next `Turn.Events`; they go to `OnEvent` only. With a CLI that echoes, `Turn.Events` start at the echo of the prompt (a later turn's `system/init` comes before it).
 - `Event.Steer` on `EventSent` is only a hint (a turn was running when the message was written); `EventAccepted.Steer` is what the CLI did.
-- A `CanUseTool` / `OnAskUser` callback that runs out of time is now answered with a deny (`ApprovalTimeoutMessage`) instead of a control-protocol error. The tool did not run before either (the CLI turns an error into an error tool_result), but the model now sees a plain deny reason. Callback contexts are cancelled when the session closes or the process ends.
+- **Behavior change:** a `CanUseTool` / `OnAskUser` callback that runs out of time is now answered with a deny (`ApprovalTimeoutMessage`) instead of a control-protocol error. The tool did not run before either (the CLI turns an error into an error tool_result), but the model now sees a plain deny reason. Callback contexts are cancelled when the session closes or the process ends.
+
+## [0.12.0] - 2026-12-18
+
+### Added
+- `gateway.Config.PublicOnly` (env `GATEWAY_PUBLIC_ONLY=1` for `cag-gateway`, `DockerSandbox.GatewayPublicOnly`, `AppleSandbox.GatewayPublicOnly`): the gateway refuses to connect to an address that is not on the public internet (loopback, private, link-local, CGNAT, reserved, NAT64, 6to4). The check is the dialer's `Control`, on the address actually dialled, for route upstreams and CONNECT tunnels, so a host name that resolves to an internal address after it was configured (DNS rebinding) gets nowhere. TCP forwards are not affected. Off by default. Route upstreams now use the gateway's own transport, not `http.DefaultTransport`. With `PublicOnly` on, route upstreams are reached directly and never through `HTTP_PROXY`/`HTTPS_PROXY`: through a proxy the dial goes to the proxy, so the check would see the proxy's address and not the target's. CONNECT tunnels never used a proxy. Without `PublicOnly` the proxy environment is honoured as before. Rebuild the gateway image to use it.
 
 ## [0.11.1] - 2026-12-13
 
@@ -373,7 +381,12 @@ First public release. A Go SDK for building agents on top of the Claude Code CLI
   `tools`). >90% unit coverage on every substantive package; 18 integration tests
   assert behavior against the real binary.
 
-[Unreleased]: https://github.com/tggo/claude-agent-go/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/tggo/claude-agent-go/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/tggo/claude-agent-go/compare/v0.12.0...v0.13.0
+[0.12.0]: https://github.com/tggo/claude-agent-go/compare/v0.11.1...v0.12.0
+[0.11.1]: https://github.com/tggo/claude-agent-go/compare/v0.11.0...v0.11.1
+[0.11.0]: https://github.com/tggo/claude-agent-go/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/tggo/claude-agent-go/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/tggo/claude-agent-go/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/tggo/claude-agent-go/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/tggo/claude-agent-go/compare/v0.6.0...v0.7.0

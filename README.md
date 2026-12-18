@@ -689,7 +689,7 @@ srv, _ := graphweb.NewReplay("runs/x/journal.jsonl",
 	graphweb.WithStatusPill(false),                                           // the host shows its own verdict
 	graphweb.WithLogHeight(120),                                              // or WithLogCollapsed()
 	graphweb.WithBasePath("/runs/x/graph/"),                                  // where Handler is mounted
-	graphweb.WithAllowedHosts("192.168.88.210"),                              // a LAN name through the Host guard
+	graphweb.WithAllowedHosts("10.0.0.5"),                              // a LAN name through the Host guard
 )
 mux := http.NewServeMux()
 mux.Handle("/runs/x/graph/", srv.Handler())
