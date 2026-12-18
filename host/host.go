@@ -106,6 +106,8 @@ type Info struct {
 	LastActive time.Time `json:"last_active"`
 	LastSeq    int64     `json:"last_seq"`
 	SpentUSD   float64   `json:"spent_usd"`
+	// Tasks are the background tasks (sub-agents) running now.
+	Tasks []Task `json:"tasks,omitempty"`
 }
 
 // Host keeps many sessions in one process. Safe for concurrent use.
@@ -406,6 +408,7 @@ func (h *Host) List() []Info {
 			SpentUSD: spent,
 			Spec:     spec, State: e.s.State(), Created: e.created,
 			LastActive: e.lastActive(), LastSeq: e.s.Log().Last(),
+			Tasks: e.s.Tasks(),
 		})
 	}
 	return out
@@ -612,6 +615,17 @@ func (h *Host) change(id string, f func(*entry) error) error {
 // (making room under MaxLive first).
 func (h *Host) Compact(ctx context.Context, id string) error {
 	return h.start(ctx, id, func(s Session) error { return s.Compact(ctx) }, true)
+}
+
+// StopTask stops one background task (a sub-agent) of a session. A session
+// whose agent is not running has none: that is not an error.
+func (h *Host) StopTask(ctx context.Context, id, taskID string) error {
+	e, err := h.entry(id)
+	if err != nil {
+		return err
+	}
+	e.touch()
+	return e.s.StopTask(ctx, taskID)
 }
 
 // Remove closes a session for good and forgets it.

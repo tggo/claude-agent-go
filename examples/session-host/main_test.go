@@ -175,6 +175,23 @@ func TestSessionHost(t *testing.T) {
 		t.Fatalf("tool did not run after allow: %+v", done)
 	}
 
+	// A background task: listed, then stopped.
+	if out := a.must(200, "GET", "/sessions/s1/tasks", ""); out != "[]" {
+		t.Fatalf("tasks before: %s", out)
+	}
+	a.must(204, "POST", "/sessions/s1/messages", `{"text":"start a background task"}`)
+	st.until(t, host.EventTurnEnd)
+	tid := s1.Tasks()[0].ID
+	if out := a.must(200, "GET", "/sessions/s1/tasks", ""); !strings.Contains(out, `"id":"`+tid+`"`) {
+		t.Fatalf("tasks: %s", out)
+	}
+	a.must(204, "POST", "/sessions/s1/tasks/"+tid+"/stop", "")
+	if ended := st.until(t, host.EventTurnEnd); !strings.Contains(ended[len(ended)-1].Turn.Text, "stopped") {
+		t.Fatalf("after stop: %+v", ended)
+	}
+	a.must(404, "GET", "/sessions/nope/tasks", "")
+	a.must(404, "POST", "/sessions/nope/tasks/x/stop", "")
+
 	// Last-Event-ID works like ?after=.
 	req, _ = http.NewRequest("GET", srv.URL+"/sessions/s1/events", nil)
 	req.Header.Set("Authorization", "Bearer s3cret")

@@ -40,6 +40,10 @@ const (
 	EventStarted EventKind = "started"
 	EventStopped EventKind = "stopped"
 	EventExited  EventKind = "exited"
+	// EventTask: a background task of the agent (a sub-agent it started)
+	// started, made progress or ended (Task). A turn can end while tasks
+	// run; the session stays busy until they end.
+	EventTask EventKind = "task"
 	// EventOther: a provider line with no neutral kind; see Raw.
 	EventOther EventKind = "other"
 )
@@ -57,7 +61,11 @@ type Event struct {
 	Tool     *ToolCall   `json:"tool,omitempty"`
 	Approval *Approval   `json:"approval,omitempty"`
 	Turn     *TurnResult `json:"turn,omitempty"`
-	Err      string      `json:"error,omitempty"`
+	Task     *Task       `json:"task,omitempty"`
+	// Agent is set on events that come from a sub-agent (text, tool calls):
+	// which one. Nil for the main agent.
+	Agent *AgentRef `json:"agent,omitempty"`
+	Err   string    `json:"error,omitempty"`
 	// Raw is the provider's own record of the event (for Claude: the
 	// stream-json line), for a UI that wants more than the neutral fields.
 	Raw json.RawMessage `json:"raw,omitempty"`
@@ -75,8 +83,11 @@ type ToolCall struct {
 // Approval is a request for a decision: may a tool run, or an answer to a
 // question the agent asked.
 type Approval struct {
-	ID          string          `json:"id"` // what Session.Approve takes
-	Tool        string          `json:"tool"`
+	ID   string `json:"id"` // what Session.Approve takes
+	Tool string `json:"tool"`
+	// AgentID names the sub-agent that asks (Task.ID); empty for the main
+	// agent.
+	AgentID     string          `json:"agent_id,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Input       json.RawMessage `json:"input,omitempty"`
 	// Outcome is set on EventApprovalDone: allow, deny, timeout, cancelled
@@ -113,3 +124,34 @@ func (e *Event) size() int {
 	}
 	return n
 }
+
+// AgentRef names the sub-agent an event came from.
+type AgentRef struct {
+	ID string `json:"id"` // = Task.ID of the task that runs it
+	// ToolUseID is the main agent's tool call that started it.
+	ToolUseID string `json:"tool_use_id,omitempty"`
+}
+
+// Task is a background task of the agent: a sub-agent it started.
+type Task struct {
+	ID        string `json:"id"`
+	ToolUseID string `json:"tool_use_id,omitempty"` // the call that started it
+	// ParentID is set on a task a sub-agent runs (its shell command): that
+	// sub-agent's Task.ID.
+	ParentID string `json:"parent_id,omitempty"`
+	// Agent is the sub-agent's type, Description what it was asked to do.
+	Agent       string `json:"agent,omitempty"`
+	Description string `json:"description,omitempty"`
+	Background  bool   `json:"background,omitempty"`
+	// Status: running, or how it ended: completed, stopped, failed.
+	Status string `json:"status"`
+	// Summary is its last words, on the event that ends it.
+	Summary string `json:"summary,omitempty"`
+	// Progress, on running events.
+	LastTool string `json:"last_tool,omitempty"`
+	Tokens   int    `json:"tokens,omitempty"`
+	ToolUses int    `json:"tool_uses,omitempty"`
+}
+
+// TaskRunning is Task.Status while it runs.
+const TaskRunning = "running"

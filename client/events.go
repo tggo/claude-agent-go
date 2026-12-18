@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tggo/claude-agent-go/claudecli"
@@ -105,6 +106,7 @@ func (c *Client) sendContent(ctx context.Context, content any, summary string, n
 	steer := c.busy.Load()
 	c.sent++
 	seq := c.sent
+	c.interrupted = false
 	c.busy.Store(true)
 	c.turnMu.Unlock()
 	if numbered != nil {
@@ -137,5 +139,34 @@ func (c *Client) sendContent(ctx context.Context, content any, summary string, n
 func (c *Client) Done() <-chan struct{} { return c.done }
 
 // Busy reports whether a turn is running or a sent message waits for one:
-// some message has not been answered by a result yet.
+// some message has not been answered by a result yet, or the CLI runs a
+// turn of its own (after a background task ended).
 func (c *Client) Busy() bool { return c.busy.Load() }
+
+// Tasks returns the background tasks running now (sub-agents the agent
+// started, shell commands moved to the background), as their task_started
+// lines said, oldest first. A turn can end while they run; the CLI then
+// starts a turn by itself when one ends. See claudecli.TaskEvent.
+func (c *Client) Tasks() []claudecli.TaskEvent {
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	return slices.Clone(c.tasks)
+}
+
+// Active reports whether the agent is doing anything: Busy, or a background
+// task runs. Closing stdin of an active process makes the CLI wait for its
+// tasks (and the turn it starts after them) before it exits.
+func (c *Client) Active() bool {
+	// Both under turnMu, where the read loop changes them together.
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	return c.busy.Load() || len(c.tasks) > 0
+}
+
+// StopTask stops one background task (control request stop_task). The CLI
+// reports it ended (killed / stopped) and then starts a turn by itself to
+// tell the agent (verified on 2.1.352). An unknown id is not an error.
+func (c *Client) StopTask(ctx context.Context, taskID string) error {
+	_, err := c.sendControl(ctx, "stop_task", map[string]any{"task_id": taskID})
+	return err
+}

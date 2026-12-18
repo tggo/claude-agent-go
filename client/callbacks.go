@@ -46,6 +46,9 @@ type PermissionContext struct {
 	DisplayName string            // human-readable tool name
 	Description string            // short description of the call
 	Suggestions []json.RawMessage // raw permission_suggestions (e.g. setMode)
+	// AgentID names the sub-agent that wants the tool; empty for the main
+	// agent (verified on CLI 2.1.352). See claudecli.TaskEvent.
+	AgentID string
 }
 
 // PermissionResult is what a CanUseToolFunc returns. Build it with Allow,
@@ -124,6 +127,7 @@ type incomingControlRequest struct {
 		ToolUseID   string            `json:"tool_use_id,omitempty"`
 		Suggestions []json.RawMessage `json:"permission_suggestions,omitempty"`
 		CallbackID  string            `json:"callback_id,omitempty"`
+		AgentID     string            `json:"agent_id,omitempty"`
 	} `json:"request"`
 }
 
@@ -134,6 +138,7 @@ type PermissionEvent struct {
 	RequestID   string
 	ToolName    string
 	ToolUseID   string
+	AgentID     string // the sub-agent asking; empty for the main agent
 	Description string
 	Input       json.RawMessage
 	// Outcome is set on EventPermissionDone: "allow", "deny", "timeout" (no
@@ -226,7 +231,7 @@ func (c *Client) handleControlRequest(line []byte) {
 	if isPerm {
 		pe = PermissionEvent{
 			RequestID: req.RequestID, ToolName: req.Request.ToolName, ToolUseID: req.Request.ToolUseID,
-			Description: req.Request.Description, Input: req.Request.Input,
+			AgentID: req.Request.AgentID, Description: req.Request.Description, Input: req.Request.Input,
 		}
 		c.emitPermission(EventPermission, pe)
 	}
@@ -287,6 +292,7 @@ func (c *Client) dispatchControl(req incomingControlRequest) (map[string]any, er
 				DisplayName: req.Request.DisplayName,
 				Description: req.Request.Description,
 				Suggestions: req.Request.Suggestions,
+				AgentID:     req.Request.AgentID,
 			})
 			if err != nil {
 				return nil, err

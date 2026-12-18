@@ -199,6 +199,87 @@ func Run(t *testing.T, open func(t *testing.T) host.Session) {
 		wantInOrder(t, evs, host.EventStarted, host.EventSent, host.EventText, host.EventTurnEnd)
 	})
 
+	t.Run("background task", func(t *testing.T) {
+		s := open(t)
+		defer s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		ch, err := s.Events(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.StopTask(ctx, "no-such-task"); err != nil {
+			t.Fatalf("StopTask before start = %v", err)
+		}
+		// The agent starts a task that runs until it is stopped; the turn
+		// ends while it runs, and the session stays busy.
+		if err := s.Send(ctx, "start a background task"); err != nil {
+			t.Fatal(err)
+		}
+		var started *host.Task
+		evs := allowUntil(t, s, ch, func(e host.Event) bool {
+			if e.Kind == host.EventTask && started == nil {
+				started = e.Task
+			}
+			return e.Kind == host.EventTurnEnd
+		})
+		if started == nil {
+			evs = append(evs, allowUntil(t, s, ch, func(e host.Event) bool { return e.Kind == host.EventTask })...)
+			started = evs[len(evs)-1].Task
+		}
+		if started.ID == "" || started.Status != host.TaskRunning || !started.Background {
+			t.Fatalf("started task = %+v", started)
+		}
+		if ts := s.Tasks(); len(ts) != 1 || ts[0].ID != started.ID {
+			t.Fatalf("Tasks after the turn = %+v\n%s", ts, describeAll(evs))
+		}
+		if st := s.State(); st != host.StateBusy {
+			t.Fatalf("state while a task runs = %s", st)
+		}
+
+		// StopTask ends it; the agent may then take a turn of its own.
+		if err := s.StopTask(ctx, started.ID); err != nil {
+			t.Fatal(err)
+		}
+		evs = allowUntil(t, s, ch, func(e host.Event) bool {
+			return e.Kind == host.EventTask && e.Task.ID == started.ID && e.Task.Status != host.TaskRunning
+		})
+		if st := evs[len(evs)-1].Task.Status; st != "stopped" {
+			t.Fatalf("stopped task status = %q", st)
+		}
+		waitState(t, s, host.StateLive)
+		if ts := s.Tasks(); len(ts) != 0 {
+			t.Fatalf("Tasks after StopTask = %+v", ts)
+		}
+		// Skip the agent's own turn, if it took one.
+		if ch, err = s.Events(ctx, s.Log().Last()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Send(ctx, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		allowUntil(t, s, ch, func(e host.Event) bool { return e.Kind == host.EventTurnEnd })
+		waitState(t, s, host.StateLive)
+
+		// Stop with a task running does not wait for it.
+		if err := s.Send(ctx, "start a background task"); err != nil {
+			t.Fatal(err)
+		}
+		allowUntil(t, s, ch, func(e host.Event) bool { return e.Kind == host.EventTurnEnd })
+		waitFor(t, "a task runs", func() bool { return len(s.Tasks()) == 1 })
+		t0 := time.Now()
+		if err := s.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(t0); d > 10*time.Second {
+			t.Fatalf("Stop with a task running took %v", d)
+		}
+		waitState(t, s, host.StateIdle)
+		if ts := s.Tasks(); len(ts) != 0 {
+			t.Fatalf("Tasks after Stop = %+v", ts)
+		}
+	})
+
 	t.Run("release reacquire close", func(t *testing.T) {
 		s := open(t)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -326,5 +407,36 @@ func waitState(t *testing.T, s host.Session, want host.State) {
 			t.Fatalf("state = %s, want %s", s.State(), want)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// allowUntil reads events, allowing every approval on the way, until done
+// says so; it returns what it read.
+func allowUntil(t *testing.T, s host.Session, ch <-chan host.Event, done func(host.Event) bool) []host.Event {
+	t.Helper()
+	var evs []host.Event
+	for {
+		e := next(t, ch)
+		evs = append(evs, e)
+		if e.Kind == host.EventApproval {
+			if err := s.Approve(context.Background(), e.Approval.ID, host.Decision{Allow: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if done(e) {
+			return evs
+		}
+	}
+}
+
+// waitFor waits up to a minute for cond.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting: %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

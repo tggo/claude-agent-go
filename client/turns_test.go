@@ -319,3 +319,69 @@ func TestUserText(t *testing.T) {
 		}
 	}
 }
+
+// Background tasks: a session stays active from a task's start, across its
+// task_updated, through the turn the CLI takes after its notification; not
+// after an Interrupt; and a nested task (a sub-agent's command) brings no
+// turn of its own.
+func TestAccountTasks(t *testing.T) {
+	line := func(s string) *claudecli.StreamEvent { return claudecli.ParseStreamLine([]byte(s)) }
+	started := line(`{"type":"system","subtype":"task_started","task_id":"a1","is_backgrounded":true}`)
+	updated := line(`{"type":"system","subtype":"task_updated","task_id":"a1","patch":{"status":"completed"}}`)
+	notified := line(`{"type":"system","subtype":"task_notification","task_id":"a1","status":"completed"}`)
+	nested := line(`{"type":"system","subtype":"task_notification","task_id":"b1","parent_task_id":"a1","status":"completed"}`)
+	initLine := line(`{"type":"system","subtype":"init"}`)
+	result := &claudecli.StreamEvent{Type: "result"}
+
+	c := &Client{}
+	c.sent = 1
+	c.account(&claudecli.StreamEvent{Type: "user", IsReplay: true})
+	c.account(started)
+	c.account(result)
+	if c.Busy() || !c.Active() || len(c.Tasks()) != 1 {
+		t.Fatalf("after the turn: busy %v active %v tasks %d", c.Busy(), c.Active(), len(c.Tasks()))
+	}
+	c.account(updated)
+	if !c.Active() {
+		t.Fatal("idle between task_updated and task_notification")
+	}
+	c.account(nested)
+	if c.ownTurnDue {
+		t.Fatal("a nested task's end announced a turn")
+	}
+	c.account(notified)
+	if !c.Busy() || len(c.Tasks()) != 0 {
+		t.Fatalf("after the notification: busy %v tasks %+v", c.Busy(), c.Tasks())
+	}
+	c.account(initLine)
+	if !c.Busy() {
+		t.Fatal("the CLI's own turn is not busy")
+	}
+	c.account(result)
+	if c.Active() {
+		t.Fatal("active after the CLI's own turn")
+	}
+
+	// Interrupted: the killed task's notification brings no turn.
+	c.account(started)
+	c.interrupted = true
+	c.account(notified)
+	if c.Active() {
+		t.Fatal("active after an interrupted task ended")
+	}
+}
+
+// An Interrupt that was not delivered leaves the accounting as it was.
+func TestInterruptNotDelivered(t *testing.T) {
+	c := &Client{}
+	c.closed.Store(true) // the control request cannot be written
+	c.ownTurnDue = true
+	if err := c.Interrupt(context.Background()); err == nil {
+		t.Fatal("Interrupt on a closed client succeeded")
+	}
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	if c.interrupted || !c.ownTurnDue {
+		t.Fatalf("after a failed Interrupt: interrupted %v ownTurnDue %v", c.interrupted, c.ownTurnDue)
+	}
+}

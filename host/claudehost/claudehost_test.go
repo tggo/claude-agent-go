@@ -21,8 +21,12 @@ import (
 // model plays the agent for the conformance suite: each "tool Bash" prompt
 // gets one Bash call, anything else is echoed. It counts prompts and tool
 // results over the whole conversation, because the CLI may merge a prompt
-// and a tool result into one user message.
+// and a tool result into one user message. "background task" starts a
+// background sub-agent that runs a long command (see subagent).
 func model(r fakeapi.Request) fakeapi.Reply {
+	if reply, ok := subagent(r, "sleep 60"); ok {
+		return reply
+	}
 	prompts, results := 0, 0
 	for _, m := range r.Messages {
 		if m.Role == "user" {
@@ -37,6 +41,34 @@ func model(r fakeapi.Request) fakeapi.Reply {
 		return fakeapi.Text("tool step done")
 	}
 	return fakeapi.Text("echo: " + r.Last().Text)
+}
+
+// subagent plays the parts of the background-task scenario: a main agent
+// asked for a "background task" starts a sub-agent with the Agent tool (in
+// the background, the CLI's default), and the sub-agent runs command with
+// Bash, then says SUB-DONE. ok is false for any other request.
+func subagent(r fakeapi.Request, command string) (reply fakeapi.Reply, ok bool) {
+	if strings.Contains(r.Messages[0].Text, "SUBTASK:") {
+		if len(r.Last().ToolResults) == 0 {
+			return fakeapi.Tool("Bash", map[string]any{"command": command, "description": "sub-agent work"}), true
+		}
+		return fakeapi.Text("SUB-DONE"), true
+	}
+	// The CLI may put a task notification into the same request as a
+	// prompt: count prompts against launches over the conversation.
+	asked, launched := 0, 0
+	for _, m := range r.Messages {
+		asked += strings.Count(m.Text, "start a background task")
+		for _, tr := range m.ToolResults {
+			if strings.Contains(tr, "agentId:") {
+				launched++
+			}
+		}
+	}
+	if asked > launched {
+		return fakeapi.Tool("Agent", map[string]any{"description": "long work", "prompt": "SUBTASK: run the command", "subagent_type": "general-purpose"}), true
+	}
+	return fakeapi.Reply{}, false
 }
 
 // realClaude runs the real claude binary against a fake Anthropic API in a

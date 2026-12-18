@@ -791,3 +791,68 @@ func TestHostEvictionWaitsForASend(t *testing.T) {
 		t.Fatalf("a stopped %d times (%d during its Send)", a.stops, a.stopsInOp)
 	}
 }
+
+// A session whose agent runs a background task is busy: neither idle
+// eviction nor MaxLive stops it, until the task ends.
+func TestHostKeepsSessionsWithTasks(t *testing.T) {
+	h, made := fakeHost(t, host.Config{MaxLive: 1, IdleAfter: 20 * time.Millisecond})
+	ctx := context.Background()
+	_, _ = h.Create(host.Spec{ID: "a"})
+	_, _ = h.Create(host.Spec{ID: "b"})
+	if err := h.Send(ctx, "a", "start a background task"); err != nil {
+		t.Fatal(err)
+	}
+	a := made["a"]
+	for len(a.Tasks()) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond) // five idle periods
+	if st := a.State(); st != host.StateBusy {
+		t.Fatalf("state with a task running = %s", st)
+	}
+	if err := h.Send(ctx, "b", "hi"); !errors.Is(err, host.ErrTooManyLive) {
+		t.Fatalf("b's Send with a busy = %v", err)
+	}
+	info := h.List()
+	if len(info[0].Tasks) != 1 || info[0].Tasks[0].Status != host.TaskRunning {
+		t.Fatalf("Info.Tasks = %+v", info[0].Tasks)
+	}
+	id := a.Tasks()[0].ID
+	if err := h.StopTask(ctx, "a", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.StopTask(ctx, "nope", id); !errors.Is(err, host.ErrNotFound) {
+		t.Fatalf("StopTask on an unknown session = %v", err)
+	}
+	var stopped bool
+	evs, _ := a.Log().Since(0)
+	for _, e := range evs {
+		stopped = stopped || (e.Kind == host.EventTask && e.Task.ID == id && e.Task.Status == "stopped")
+	}
+	if !stopped {
+		t.Fatal("no task event says it stopped")
+	}
+	// Idle again: eviction stops it.
+	waitState(t, a, host.StateIdle)
+
+	// A task that finishes by itself: the agent's own turn, then idle.
+	if err := h.Send(ctx, "a", "start a background task"); err != nil {
+		t.Fatal(err)
+	}
+	for len(a.Tasks()) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	a.FinishTask(a.Tasks()[0].ID, "all done")
+	last, _ := a.Log().Since(0)
+	var done *host.Task
+	for _, e := range last {
+		if e.Kind == host.EventTask && e.Task.Status == "completed" {
+			done = e.Task
+		}
+	}
+	if done == nil || done.Summary != "all done" || last[len(last)-1].Kind != host.EventTurnEnd {
+		t.Fatalf("finished task %+v, last event %s", done, last[len(last)-1].Kind)
+	}
+	waitState(t, a, host.StateIdle)
+	a.FinishTask("gone", "") // unknown: nothing happens
+}

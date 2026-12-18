@@ -96,12 +96,19 @@ type Session interface {
 	// sum of TurnResult.CostUSD), counted before each turn_end event is
 	// logged. The host adds what the registry kept from earlier objects.
 	SpentUSD() float64
+	// Tasks lists the background tasks (sub-agents) running now, oldest
+	// first. While any runs, State is busy and a host does not evict the
+	// session. StopTask stops one (an unknown id is not an error); the
+	// session reports it ended with an EventTask. Stop stops them all.
+	Tasks() []Task
+	StopTask(ctx context.Context, id string) error
 	// Approve answers a pending approval. ErrUnknownApproval if it is not
 	// pending.
 	Approve(ctx context.Context, id string, d Decision) error
 	// Pending lists the approvals waiting for an answer, oldest first.
 	Pending() []Approval
-	// Stop ends the agent process (interrupting a running turn) and keeps
+	// Stop ends the agent process (interrupting a running turn and its
+	// background tasks: it never waits for them) and keeps
 	// the session: State becomes idle and the next Send starts it again,
 	// resuming the conversation. A host uses it to evict idle sessions.
 	Stop(ctx context.Context) error

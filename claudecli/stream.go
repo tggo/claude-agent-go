@@ -50,6 +50,10 @@ type StreamEvent struct {
 	// tool_use id of the Task/Agent call that spawned it. Empty for the main
 	// agent. Filter on it to keep sub-agent chatter out of the main transcript.
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
+	// AgentID names the sub-agent that produced the line (with
+	// ParentToolUseID; verified on CLI 2.1.352). Its task events carry the
+	// same id as TaskEvent.TaskID.
+	AgentID string `json:"agent_id,omitempty"`
 
 	// IsReplay marks a user line that echoes a message the host wrote to
 	// stdin (--replay-user-messages). The CLI writes it when it takes the

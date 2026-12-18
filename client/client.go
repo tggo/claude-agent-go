@@ -33,6 +33,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -220,6 +221,14 @@ type Client struct {
 	taken     int64
 	open      bool
 	echoing   bool
+	// tasks are the background tasks (sub-agents, shell commands) running
+	// now, in the order they started; under turnMu. See Tasks.
+	tasks []claudecli.TaskEvent
+	// ownTurnDue: a background task ended while no turn ran, so the CLI
+	// will start a turn by itself; busy until its result. interrupted: an
+	// Interrupt since the last write, whose killed tasks get no such turn.
+	ownTurnDue  bool
+	interrupted bool
 
 	// waiter is the Query that wants this turn's stream events, if any.
 	waiterMu sync.Mutex
@@ -481,7 +490,10 @@ func (c *Client) readLoop(stdout io.Reader) {
 	c.waitOnce.Do(func() { c.waitErr = werr })
 	c.failPending(fmt.Errorf("process ended"))
 	c.baseCancel()
+	c.turnMu.Lock()
 	c.busy.Store(false)
+	c.tasks, c.ownTurnDue = nil, false // the process took them with it
+	c.turnMu.Unlock()
 	c.enqueue(Event{Kind: EventExited, Err: c.exitErr()})
 	c.qmu.Lock()
 	c.qeof = true
@@ -525,8 +537,36 @@ func (c *Client) account(ev *claudecli.StreamEvent) Event {
 		return Event{Kind: EventAccepted, Stream: ev, Text: userText(ev), Steer: steer}
 	}
 	e := Event{Kind: EventStream, Stream: ev, epoch: c.results.Load(), taken: c.taken, echoing: c.echoing}
+	if t := ev.Task(); t != nil {
+		known := slices.IndexFunc(c.tasks, func(o claudecli.TaskEvent) bool { return o.TaskID == t.TaskID })
+		switch {
+		// Gone at its notification, not at a task_updated before it: the
+		// notification is what announces the CLI's own turn, so the
+		// session never looks idle in between.
+		case t.Kind == "notification" && known >= 0:
+			c.tasks = slices.Delete(c.tasks, known, known+1)
+		case t.Kind == "started" && known < 0:
+			c.tasks = append(c.tasks, *t)
+		}
+		if t.Kind == "notification" && t.ParentTaskID == "" && c.echoing && !c.open && !c.interrupted {
+			// A task of the main agent's ended (a sub-agent's own command
+			// does not count): the CLI tells the agent with a turn of its
+			// own; until it starts
+			// (system/init) nothing would show that it is coming, and a
+			// message sent now is folded into it (verified on 2.1.352).
+			c.ownTurnDue = true
+			c.busy.Store(true)
+		}
+	}
+	if ev.Type == "system" && ev.Subtype == "init" && c.echoing && !c.open && c.taken >= c.sent {
+		// A turn with no message of ours: the CLI starts one by itself when
+		// a background task ends (verified on 2.1.352). It is busy like any
+		// other, and a message sent now is folded into it.
+		c.open = true
+		c.busy.Store(true)
+	}
 	if ev.IsResult() {
-		c.open = false
+		c.open, c.ownTurnDue = false, false
 		c.results.Add(1)
 		// A message written but not yet taken starts the next turn.
 		c.busy.Store(c.echoing && c.taken < c.sent)
@@ -788,6 +828,9 @@ func (c *Client) exitErr() error {
 func assistantTextOf(events []claudecli.StreamEvent) string {
 	var s string
 	for i := range events {
+		if events[i].IsSubagent() {
+			continue // a sub-agent's words are not the turn's answer
+		}
 		if t := events[i].AssistantText(); t != "" {
 			if s != "" {
 				s += "\n"

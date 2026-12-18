@@ -220,7 +220,18 @@ func (c *Client) buildHooksConfig() map[string]any {
 // acknowledgement (a control_response). The in-flight Query then observes the
 // turn's terminal (error) result. Safe to call from another goroutine.
 func (c *Client) Interrupt(ctx context.Context) error {
+	// Tasks it kills end with no turn of the CLI's own after them.
+	c.turnMu.Lock()
+	wasInterrupted, wasDue := c.interrupted, c.ownTurnDue
+	c.interrupted, c.ownTurnDue = true, false
+	c.turnMu.Unlock()
 	_, err := c.sendControl(ctx, "interrupt", nil)
+	if err != nil {
+		// Not delivered: tasks go on, and their end still brings a turn.
+		c.turnMu.Lock()
+		c.interrupted, c.ownTurnDue = wasInterrupted, c.ownTurnDue || wasDue
+		c.turnMu.Unlock()
+	}
 	return err
 }
 

@@ -17,6 +17,8 @@
 //	POST   /sessions/{id}/interrupt|stop|release|reacquire|compact
 //	POST   /sessions/{id}/model               {"model":"sonnet"}
 //	POST   /sessions/{id}/mode                {"mode":"acceptEdits"}
+//	GET    /sessions/{id}/tasks               background tasks (sub-agents) running now
+//	POST   /sessions/{id}/tasks/{tid}/stop    stop one of them
 //
 // Sessions live in -state: stop the server and start it again, and List
 // shows them; the next message resumes each with its memory. Tool calls wait
@@ -122,6 +124,8 @@ func newServer(h *host.Host, secret, model string) http.Handler {
 	mux.HandleFunc("POST /sessions/{id}/approvals/{aid}", s.approve)
 	mux.HandleFunc("POST /sessions/{id}/model", s.setModel)
 	mux.HandleFunc("POST /sessions/{id}/mode", s.setMode)
+	mux.HandleFunc("GET /sessions/{id}/tasks", s.tasks)
+	mux.HandleFunc("POST /sessions/{id}/tasks/{tid}/stop", s.stopTask)
 	mux.HandleFunc("POST /sessions/{id}/{action}", s.action)
 	return s.auth(mux)
 }
@@ -257,6 +261,23 @@ func (s *server) approve(w http.ResponseWriter, r *http.Request) {
 		err = sess.Approve(r.Context(), r.PathValue("aid"), d)
 	}
 	reply(w, nil, err)
+}
+
+func (s *server) tasks(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.h.Get(r.PathValue("id"))
+	if err != nil {
+		reply(w, nil, err)
+		return
+	}
+	tasks := sess.Tasks()
+	if tasks == nil {
+		tasks = []host.Task{}
+	}
+	reply(w, tasks, nil)
+}
+
+func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
+	reply(w, nil, s.h.StopTask(r.Context(), r.PathValue("id"), r.PathValue("tid")))
 }
 
 func (s *server) setModel(w http.ResponseWriter, r *http.Request) {

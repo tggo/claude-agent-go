@@ -21,6 +21,8 @@ import (
 type Request struct {
 	Model    string
 	Messages []Message
+	Tools    []string // names of the tools offered to the model
+	System   string   // system prompt text blocks joined by "\n"
 }
 
 // Message is one message of the request's conversation.
@@ -127,8 +129,12 @@ func (s *Server) Env(home string) []string {
 }
 
 type rawRequest struct {
-	Model    string `json:"model"`
-	Stream   bool   `json:"stream"`
+	Model  string          `json:"model"`
+	Stream bool            `json:"stream"`
+	System json.RawMessage `json:"system"`
+	Tools  []struct {
+		Name string `json:"name"`
+	} `json:"tools"`
 	Messages []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -149,7 +155,10 @@ func parse(body []byte) (Request, bool, error) {
 	if err := json.Unmarshal(body, &rr); err != nil {
 		return Request{}, false, err
 	}
-	req := Request{Model: rr.Model}
+	req := Request{Model: rr.Model, System: contentText(rr.System)}
+	for _, t := range rr.Tools {
+		req.Tools = append(req.Tools, t.Name)
+	}
 	for _, m := range rr.Messages {
 		msg := Message{Role: m.Role}
 		var s string

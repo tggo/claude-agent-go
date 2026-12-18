@@ -94,6 +94,34 @@ func (s *Session) Busy() bool {
 	return c != nil && c.Busy()
 }
 
+// Active reports whether the agent is doing anything: a turn runs, a
+// message waits, or a background task (a sub-agent) runs (Client.Active).
+// The idle timer never stops an active session.
+func (s *Session) Active() bool {
+	c := s.cur.Load()
+	return c != nil && !isDone(c) && c.Active()
+}
+
+// Tasks returns the background tasks of the running process
+// (Client.Tasks); none when no process runs.
+func (s *Session) Tasks() []claudecli.TaskEvent {
+	c := s.cur.Load()
+	if c == nil || isDone(c) {
+		return nil
+	}
+	return c.Tasks()
+}
+
+// StopTask stops one background task of the running process
+// (Client.StopTask). With no process running there is nothing to stop.
+func (s *Session) StopTask(ctx context.Context, taskID string) error {
+	c := s.cur.Load()
+	if c == nil || isDone(c) {
+		return nil
+	}
+	return c.StopTask(ctx, taskID)
+}
+
 // Running reports whether a claude process is up.
 func (s *Session) Running() bool {
 	c := s.cur.Load()
@@ -355,11 +383,15 @@ func (s *Session) stop(ctx context.Context, why string) error {
 	c := s.cur.Swap(nil)
 	var err error
 	if c != nil && !isDone(c) {
-		interrupted := c.Busy()
+		// Interrupt a running turn, and background tasks too: with stdin
+		// closed the CLI would wait for every task (and the turn it starts
+		// after them) before it exits; interrupted, it kills them and exits
+		// at once (verified on 2.1.352).
+		interrupted := c.Active()
 		if interrupted {
 			ictx, cancel := context.WithTimeout(ctx, interruptWait)
 			if c.Interrupt(ictx) == nil {
-				for c.Busy() && ictx.Err() == nil {
+				for c.Active() && ictx.Err() == nil {
 					time.Sleep(20 * time.Millisecond)
 				}
 			}
@@ -417,9 +449,9 @@ func (s *Session) idleCheck() {
 		return
 	}
 	quiet := time.Since(time.Unix(0, s.lastActive.Load()))
-	if c.Busy() || quiet < d {
+	if c.Active() || quiet < d {
 		wait := d - quiet
-		if c.Busy() || wait <= 0 {
+		if c.Active() || wait <= 0 {
 			wait = d
 		}
 		s.idle.Reset(wait)

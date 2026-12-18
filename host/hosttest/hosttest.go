@@ -5,6 +5,12 @@
 // and a turn end. A message that starts with "tool " asks for approval of a
 // tool named after it ("tool Bash ls" asks for Bash); allowed, it emits a
 // tool call and its result, denied it says so. Either way the turn then ends.
+//
+// A message that contains "background task" starts a background task (a
+// sub-agent) and ends the turn while it runs: State stays busy until the
+// task ends by StopTask (stopped), Interrupt or Stop (stopped) or
+// FinishTask (completed). StopTask and FinishTask are followed by a turn of
+// the agent's own, as a real agent tells itself that a task ended.
 package hosttest
 
 import (
@@ -36,7 +42,9 @@ type Session struct {
 	mode     string
 	cost     float64 // per turn
 	spent    float64
-	Messages []string // what was sent, in order (read under Lock)
+	running  int         // turns not yet ended
+	tasks    []host.Task // background tasks running
+	Messages []string    // what was sent, in order (read under Lock)
 }
 
 // New returns an idle fake session.
@@ -155,6 +163,7 @@ func (s *Session) send(ctx context.Context, text string) error {
 	s.Messages = append(s.Messages, text)
 	s.log.Append(host.Event{Kind: host.EventSent, Text: text, Steer: steer})
 	s.state = host.StateBusy
+	s.running++
 	if s.turnCtx == nil {
 		s.turnCtx, s.cancel = context.WithCancel(context.Background())
 	}
@@ -192,28 +201,105 @@ func (s *Session) turn(ctx context.Context, text string) {
 		} else {
 			s.log.Append(host.Event{Kind: host.EventText, Text: "not allowed: " + done.Message})
 		}
+	} else if strings.Contains(text, "background task") {
+		s.mu.Lock()
+		s.n++
+		t := host.Task{ID: fmt.Sprintf("task-%d", s.n), ToolUseID: fmt.Sprintf("call-%d", s.n), Agent: "general-purpose",
+			Description: text, Background: true, Status: host.TaskRunning}
+		s.tasks = append(s.tasks, t)
+		s.mu.Unlock()
+		s.log.Append(host.Event{Kind: host.EventToolUse, Tool: &host.ToolCall{ID: t.ToolUseID, Name: "Agent"}})
+		s.log.Append(host.Event{Kind: host.EventTask, Task: &t})
+		s.log.Append(host.Event{Kind: host.EventToolResult, Tool: &host.ToolCall{ID: t.ToolUseID, Output: "started " + t.ID}})
+		s.log.Append(host.Event{Kind: host.EventText, Text: "echo: " + text})
 	} else {
 		s.log.Append(host.Event{Kind: host.EventText, Text: "echo: " + text})
 	}
+	s.endTurn(ctx.Err() != nil, "echo: "+text)
+}
+
+// endTurn logs a turn end; the session stays busy while turns or tasks run.
+func (s *Session) endTurn(isErr bool, text string) {
 	s.mu.Lock()
 	model, cost := s.model, s.cost
 	s.spent += cost
 	s.mu.Unlock()
-	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text, Model: model, CostUSD: cost}})
+	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: isErr, Text: text, Model: model, CostUSD: cost}})
 	s.mu.Lock()
-	if s.state == host.StateBusy {
-		s.state = host.StateLive
-	}
+	s.running--
+	s.settle()
 	s.mu.Unlock()
 }
 
+// settle makes a busy session live once no turn and no task runs. Callers
+// hold mu.
+func (s *Session) settle() {
+	if s.state == host.StateBusy && s.running == 0 && len(s.tasks) == 0 {
+		s.state = host.StateLive
+	}
+}
+
+// Tasks lists the background tasks running now.
+func (s *Session) Tasks() []host.Task {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.tasks)
+}
+
+// StopTask stops a task; the agent then takes a turn of its own.
+func (s *Session) StopTask(_ context.Context, id string) error {
+	s.endTask(id, "stopped", "", true)
+	return nil
+}
+
+// FinishTask ends a task as completed with summary as its last words; the
+// agent then takes a turn of its own.
+func (s *Session) FinishTask(id, summary string) {
+	s.endTask(id, "completed", summary, true)
+}
+
+// endTask ends a running task: an EventTask with status, then, with ownTurn,
+// a turn of the agent's own.
+func (s *Session) endTask(id, status, summary string, ownTurn bool) {
+	s.mu.Lock()
+	i := slices.IndexFunc(s.tasks, func(t host.Task) bool { return t.ID == id })
+	if i < 0 {
+		s.mu.Unlock()
+		return
+	}
+	t := s.tasks[i]
+	s.tasks = slices.Delete(s.tasks, i, i+1)
+	if ownTurn {
+		s.running++ // the turn below; keeps the session busy until it ends
+	}
+	s.mu.Unlock()
+	t.Status, t.Summary = status, summary
+	s.log.Append(host.Event{Kind: host.EventTask, Task: &t})
+	if ownTurn {
+		s.log.Append(host.Event{Kind: host.EventText, Text: "task " + t.ID + " " + status})
+		s.endTurn(false, "task "+t.ID+" "+status)
+		return
+	}
+	s.mu.Lock()
+	s.settle()
+	s.mu.Unlock()
+}
+
+// Interrupt stops the running turn and every background task.
 func (s *Session) Interrupt(context.Context) error {
 	s.mu.Lock()
 	cancel := s.cancel
 	s.turnCtx, s.cancel = nil, nil
+	var ids []string
+	for _, t := range s.tasks {
+		ids = append(ids, t.ID)
+	}
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	for _, id := range ids {
+		s.endTask(id, "stopped", "", false)
 	}
 	return nil
 }

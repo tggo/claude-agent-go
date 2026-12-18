@@ -160,6 +160,34 @@ func (s *Session) Reacquire(ctx context.Context) error {
 
 func (s *Session) Interrupt(ctx context.Context) error { return s.cs.Interrupt(ctx) }
 
+// Tasks lists the sub-agents (and other background tasks) running now.
+func (s *Session) Tasks() []host.Task {
+	var out []host.Task
+	for _, t := range s.cs.Tasks() {
+		out = append(out, *task(&t))
+	}
+	return out
+}
+
+// StopTask stops one background task (control request stop_task). The CLI
+// reports it stopped, then takes a turn of its own to tell the agent.
+func (s *Session) StopTask(ctx context.Context, id string) error {
+	return s.cs.StopTask(ctx, id)
+}
+
+// task maps a claudecli.TaskEvent to a host.Task.
+func task(t *claudecli.TaskEvent) *host.Task {
+	ht := &host.Task{ID: t.TaskID, ToolUseID: t.ToolUseID, ParentID: t.ParentTaskID, Agent: t.SubagentType, Description: t.Description,
+		Background: t.Background, Status: host.TaskRunning, LastTool: t.LastToolName, Tokens: t.TotalTokens, ToolUses: t.ToolUses}
+	if t.Ended() {
+		ht.Status, ht.Summary = t.Status, t.Summary
+		if ht.Status == "killed" {
+			ht.Status = "stopped"
+		}
+	}
+	return ht
+}
+
 func (s *Session) SetModel(ctx context.Context, model string) error {
 	return s.cs.SetModel(ctx, model)
 }
@@ -209,8 +237,8 @@ func (s *Session) State() host.State {
 		return host.StateHeld
 	case s.failed != nil:
 		return host.StateFailed
-	case s.cs.Busy():
-		return host.StateBusy
+	case s.cs.Active():
+		return host.StateBusy // a turn, or a background task, runs
 	case s.cs.Running():
 		return host.StateLive
 	case s.released:
@@ -223,7 +251,7 @@ func (s *Session) State() host.State {
 // so Approve can never come before it is pending. A timeout or a withdrawn
 // request returns an error, which the client turns into a deny.
 func (s *Session) canUseTool(ctx context.Context, tool string, input json.RawMessage, pc client.PermissionContext) (client.PermissionResult, error) {
-	a := host.Approval{ID: pc.RequestID, Tool: tool, Description: pc.Description, Input: input}
+	a := host.Approval{ID: pc.RequestID, Tool: tool, AgentID: pc.AgentID, Description: pc.Description, Input: input}
 	d, err := s.approvals.Wait(ctx, a, func() {
 		s.log.Append(host.Event{Kind: host.EventApproval, Approval: &a})
 	})
@@ -246,7 +274,7 @@ func (s *Session) emit(e client.Event) {
 	switch {
 	case e.Kind == client.EventStarted:
 		s.procCost = 0 // a new process counts from zero
-	case e.Kind == client.EventStream && e.Stream.IsAssistant():
+	case e.Kind == client.EventStream && e.Stream.IsAssistant() && !e.Stream.IsSubagent():
 		if m := e.Stream.AssistantMessage(); m != nil && m.Model != "" {
 			s.model = m.Model
 		}
@@ -299,7 +327,7 @@ func Convert(e client.Event) []host.Event {
 	case client.EventPermissionDone:
 		p := e.Permission
 		return one(host.Event{Kind: host.EventApprovalDone, Approval: &host.Approval{
-			ID: p.RequestID, Tool: p.ToolName, Description: p.Description, Input: p.Input,
+			ID: p.RequestID, Tool: p.ToolName, AgentID: p.AgentID, Description: p.Description, Input: p.Input,
 			Outcome: p.Outcome, Message: p.Message,
 		}})
 	case client.EventStream:
@@ -317,6 +345,16 @@ func raw(ev *claudecli.StreamEvent) json.RawMessage {
 
 func convertStream(base host.Event, ev *claudecli.StreamEvent) []host.Event {
 	base.Raw = raw(ev)
+	if ev.IsSubagent() {
+		base.Agent = &host.AgentRef{ID: ev.AgentID, ToolUseID: ev.ParentToolUseID}
+	}
+	if t := ev.Task(); t != nil && t.Kind != "updated" {
+		// task_updated repeats what task_notification says (with the
+		// summary): it stays an EventOther, so one task ends once.
+		he := base
+		he.Kind, he.Task = host.EventTask, task(t)
+		return []host.Event{he}
+	}
 	with := func(k host.EventKind, f func(*host.Event)) host.Event {
 		he := base
 		he.Kind = k

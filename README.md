@@ -222,6 +222,15 @@ When you exit, the next `Send` (or `s.Reacquire`) resumes the session with your
 terminal turns in it. The lock is advisory: a plain `claude --resume` does not look
 at it. Try it all from stdin with `go run ./examples/chat-host`.
 
+**Sub-agents.** A sub-agent the agent starts with the Agent tool runs in the
+background unless the call says `run_in_background: false`: the turn ends while it
+works, its lines carry `StreamEvent.AgentID` (and `ParentToolUseID`), and when it
+ends the CLI takes a turn by itself, with no message from you. `c.Tasks()` lists the
+tasks running, `StreamEvent.Task()` decodes their `task_*` lines, `c.StopTask(ctx, id)`
+stops one, and `Busy`/`Active` cover the CLI's own turn too. A `Session` is not
+stopped for idleness while a task runs, and its Stop/Release interrupt first:
+closing stdin alone would make the CLI wait for every sub-agent before it exits.
+
 Inline subagents are defined from Go, no `.claude/agents` files:
 
 ```go
@@ -269,6 +278,11 @@ for e := range events {
 }
 _ = h.SetModel(ctx, s.ID(), "sonnet") // the next turn runs on sonnet, no restart
 ```
+
+Sub-agents show up as `host.EventTask` events (started, progress, ended with a
+status and a summary), their text and tool calls carry `Event.Agent`, and their
+approvals `Approval.AgentID`. While one runs the session is busy, so eviction
+leaves it alone; `h.StopTask(ctx, id, taskID)` stops one, `Stop` stops them all.
 
 Approvals open when the host stops are closed as cancelled on the next start,
 never allowed. `transport.CapabilitiesOf` tells whether a transport can resume a
