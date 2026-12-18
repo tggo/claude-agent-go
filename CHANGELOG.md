@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `gateway.Config.PublicOnly` (env `GATEWAY_PUBLIC_ONLY=1` for `cag-gateway`, `DockerSandbox.GatewayPublicOnly`, `AppleSandbox.GatewayPublicOnly`): the gateway refuses to connect to an address that is not on the public internet (loopback, private, link-local, CGNAT, reserved, NAT64, 6to4). The check is the dialer's `Control`, on the address actually dialled, for route upstreams and CONNECT tunnels, so a host name that resolves to an internal address after it was configured (DNS rebinding) gets nowhere. TCP forwards are not affected. Off by default. Route upstreams now use the gateway's own transport (with `ProxyFromEnvironment`), not `http.DefaultTransport`. Rebuild the gateway image to use it.
+
 ## [0.11.1] - 2026-12-13
 
 ### Fixed

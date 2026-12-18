@@ -51,6 +51,15 @@ type Config struct {
 
 	// DialTimeout bounds each upstream connect (default 10s).
 	DialTimeout time.Duration
+
+	// PublicOnly refuses to connect to any address that is not on the public
+	// internet (loopback, private, link-local, CGNAT, reserved...). The check
+	// runs on the address actually dialled, after name resolution, for route
+	// upstreams and CONNECT tunnels alike, so a host name that is made to
+	// resolve to an internal address after it was configured (DNS rebinding)
+	// gets nowhere. TCP forwards are not affected: their targets are the
+	// caller's own. Off by default, because the upstream may be a local service.
+	PublicOnly bool
 }
 
 // Gateway is an http.Handler serving both roles on one listener.
@@ -59,6 +68,9 @@ type Gateway struct {
 	routes map[string]*httputil.ReverseProxy
 	log    *slog.Logger
 	dial   time.Duration
+	// dialer connects to upstreams (CONNECT and routes), with the public-only
+	// check as its Control when Config.PublicOnly is set.
+	dialer *net.Dialer
 }
 
 // ErrConfig wraps every configuration error from New.
@@ -77,6 +89,10 @@ func New(cfg Config) (*Gateway, error) {
 	if g.dial <= 0 {
 		g.dial = 10 * time.Second
 	}
+	g.dialer = &net.Dialer{Timeout: g.dial}
+	if cfg.PublicOnly {
+		g.dialer.Control = publicControl
+	}
 	for _, r := range cfg.Routes {
 		if !routeName(r.Name) {
 			return nil, fmt.Errorf("%w: route name %q", ErrConfig, r.Name)
@@ -91,7 +107,7 @@ func New(cfg Config) (*Gateway, error) {
 		if r.Header == "" || r.Value == "" {
 			return nil, fmt.Errorf("%w: route %q needs a header and a value", ErrConfig, r.Name)
 		}
-		g.routes[r.Name] = newRouteProxy(r, up)
+		g.routes[r.Name] = newRouteProxy(r, up, g.dialer)
 	}
 	return g, nil
 }
@@ -108,13 +124,23 @@ func routeName(s string) bool {
 	return true
 }
 
-func newRouteProxy(r Route, up *url.URL) *httputil.ReverseProxy {
+func newRouteProxy(r Route, up *url.URL, dialer *net.Dialer) *httputil.ReverseProxy {
 	header := http.CanonicalHeaderKey(r.Header)
 	prefix := RoutePrefix + r.Name
 	return &httputil.ReverseProxy{
 		// Flush every write: model streams and MCP (streamable HTTP / SSE)
 		// replies must reach the agent as they come, not when a buffer fills.
 		FlushInterval: -1,
+		// Its own transport, so the dial goes through the gateway's dialer
+		// (and its public-only check) and not http.DefaultTransport's.
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           dialer.DialContext,
+			ForceAttemptHTTP2:     true,
+			TLSHandshakeTimeout:   10 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+			ResponseHeaderTimeout: 0, // model streams can be silent for long
+		},
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			rest := strings.TrimPrefix(pr.In.URL.Path, prefix)
 			pr.SetURL(up) // scheme/host of upstream, path joined below
@@ -171,7 +197,7 @@ func (g *Gateway) connect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "egress not allowed", http.StatusForbidden)
 		return
 	}
-	up, err := net.DialTimeout("tcp", target, g.dial) //nolint:gosec // target passed the allow-list
+	up, err := g.dialer.Dial("tcp", target) //nolint:gosec // target passed the allow-list
 	if err != nil {
 		http.Error(w, "upstream unreachable", http.StatusBadGateway)
 		return
