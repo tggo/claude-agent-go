@@ -271,6 +271,15 @@ func (s *Session) Reacquire(ctx context.Context) error {
 	return nil
 }
 
+// Stop ends the process now, as IdleTimeout would (interrupting a running
+// turn first), and keeps the session: the next Send or Query starts it again
+// with --resume. A host uses it to cap how many processes run at once.
+func (s *Session) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stop(ctx, "stop")
+}
+
 // Close stops the process and drops the lock for good.
 func (s *Session) Close() error {
 	s.mu.Lock()

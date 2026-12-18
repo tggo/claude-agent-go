@@ -108,6 +108,8 @@ func (s *Session) Approve(_ context.Context, id string, d host.Decision) error {
 	return s.approvals.Answer(id, d)
 }
 
+func (s *Session) Stop(ctx context.Context) error { return s.cs.Stop(ctx) }
+
 func (s *Session) Release(ctx context.Context) error {
 	err := s.cs.Release(ctx)
 	s.mu.Lock()

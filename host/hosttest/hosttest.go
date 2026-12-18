@@ -188,6 +188,16 @@ func (s *Session) stop(why string, next host.State) {
 	s.state = next
 }
 
+func (s *Session) Stop(context.Context) error {
+	s.mu.Lock()
+	live := s.state == host.StateLive || s.state == host.StateBusy
+	s.mu.Unlock()
+	if live {
+		s.stop("stop", host.StateIdle)
+	}
+	return nil
+}
+
 func (s *Session) Release(context.Context) error {
 	s.stop("release", host.StateReleased)
 	return nil

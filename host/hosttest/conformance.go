@@ -105,6 +105,32 @@ func Run(t *testing.T, open func(t *testing.T) host.Session) {
 		}
 	})
 
+	t.Run("stop keeps the session", func(t *testing.T) {
+		s := open(t)
+		defer s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		ch, err := s.Events(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Send(ctx, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		until(t, ch, host.EventTurnEnd)
+		if err := s.Stop(ctx); err != nil {
+			t.Fatal(err)
+		}
+		evs := until(t, ch, host.EventExited)
+		wantInOrder(t, evs, host.EventStopped, host.EventExited)
+		waitState(t, s, host.StateIdle)
+		if err := s.Send(ctx, "again"); err != nil {
+			t.Fatal(err)
+		}
+		evs = until(t, ch, host.EventTurnEnd)
+		wantInOrder(t, evs, host.EventStarted, host.EventSent, host.EventText, host.EventTurnEnd)
+	})
+
 	t.Run("release reacquire close", func(t *testing.T) {
 		s := open(t)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

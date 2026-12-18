@@ -31,7 +31,7 @@ const (
 	// --resume, else with --session-id).
 	EventStarted EventKind = "started"
 	// EventStopped: a Session is stopping its process on purpose (Text:
-	// "idle", "release" or "close"); EventExited follows.
+	// "idle", "stop", "release" or "close"); EventExited follows.
 	EventStopped EventKind = "stopped"
 	// EventExited: the claude process ended (Err is its exit error, nil on a
 	// clean exit). It is the last event of a Client.

@@ -70,6 +70,10 @@ type Session interface {
 	Approve(ctx context.Context, id string, d Decision) error
 	// Pending lists the approvals waiting for an answer, oldest first.
 	Pending() []Approval
+	// Stop ends the agent process (interrupting a running turn) and keeps
+	// the session: State becomes idle and the next Send starts it again,
+	// resuming the conversation. A host uses it to evict idle sessions.
+	Stop(ctx context.Context) error
 	// Release hands the session over (ends a turn, stops the process,
 	// drops its lock); Reacquire takes it back.
 	Release(ctx context.Context) error

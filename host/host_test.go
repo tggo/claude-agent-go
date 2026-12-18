@@ -1,0 +1,327 @@
+package host_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tggo/claude-agent-go/host"
+	"github.com/tggo/claude-agent-go/host/hosttest"
+)
+
+func fakeHost(t *testing.T, cfg host.Config) (*host.Host, map[string]*hosttest.Session) {
+	t.Helper()
+	made := map[string]*hosttest.Session{}
+	n := 0
+	cfg.Open = func(spec host.Spec) (host.Session, error) {
+		if spec.ID == "" {
+			n++
+			spec.ID = fmt.Sprint("auto-", n)
+		}
+		if spec.ID == "bad" {
+			return nil, errors.New("cannot open")
+		}
+		s := hosttest.New(spec.ID)
+		made[spec.ID] = s
+		return s, nil
+	}
+	h, err := host.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.Shutdown(context.Background()) })
+	return h, made
+}
+
+func waitState(t *testing.T, s host.Session, want host.State) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for s.State() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: state %s, want %s", s.ID(), s.State(), want)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func states(h *host.Host) string {
+	var b []byte
+	for _, i := range h.List() {
+		b = fmt.Appendf(b, "%s=%s ", i.Spec.ID, i.State)
+	}
+	return string(b)
+}
+
+// TestHost_WithFakeSession (scenario S7): the host runs on the in-memory
+// fake, with no Claude type anywhere: many sessions, lookup, the live cap,
+// idle eviction, shutdown.
+func TestHost_WithFakeSession(t *testing.T) {
+	t.Run("create get list remove", func(t *testing.T) {
+		h, _ := fakeHost(t, host.Config{})
+		a, err := h.Create(host.Spec{ID: "a", WorkDir: "/w", Model: "m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Create(host.Spec{ID: "a"}); !errors.Is(err, host.ErrExists) {
+			t.Fatal(err)
+		}
+		auto, err := h.Create(host.Spec{})
+		if err != nil || auto.ID() != "auto-1" {
+			t.Fatal(auto, err)
+		}
+		if _, err := h.Create(host.Spec{ID: "bad"}); err == nil {
+			t.Fatal("open error lost")
+		}
+		if got, err := h.Get("a"); err != nil || got != a {
+			t.Fatal(err)
+		}
+		if _, err := h.Get("zz"); !errors.Is(err, host.ErrNotFound) {
+			t.Fatal(err)
+		}
+		l := h.List()
+		if len(l) != 2 || l[0].Spec.ID != "a" || l[0].Spec.Model != "m" || l[0].State != host.StateIdle || l[1].Spec.ID != "auto-1" {
+			t.Fatalf("list = %+v", l)
+		}
+		if err := h.Remove("a"); err != nil || a.State() != host.StateClosed {
+			t.Fatal(err, a.State())
+		}
+		if err := h.Remove("a"); !errors.Is(err, host.ErrNotFound) {
+			t.Fatal(err)
+		}
+		if err := h.Send(context.Background(), "a", "x"); !errors.Is(err, host.ErrNotFound) {
+			t.Fatal(err)
+		}
+	})
+
+	t.Run("live cap stops the least recently active", func(t *testing.T) {
+		h, _ := fakeHost(t, host.Config{MaxLive: 2})
+		ctx := context.Background()
+		for _, id := range []string{"a", "b", "c"} {
+			if _, err := h.Create(host.Spec{ID: id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, id := range []string{"a", "b"} {
+			if err := h.Send(ctx, id, "hi "+id); err != nil {
+				t.Fatal(err)
+			}
+			s, _ := h.Get(id)
+			waitState(t, s, host.StateLive)
+			time.Sleep(5 * time.Millisecond) // distinct activity times
+		}
+		if err := h.Send(ctx, "c", "hi c"); err != nil {
+			t.Fatal(err)
+		}
+		a, _ := h.Get("a")
+		c, _ := h.Get("c")
+		waitState(t, c, host.StateLive)
+		if a.State() != host.StateIdle {
+			t.Fatalf("a not evicted: %s", states(h))
+		}
+		// a comes back on its next Send (b is now the oldest and goes).
+		if err := h.Send(ctx, "a", "back"); err != nil {
+			t.Fatal(err)
+		}
+		waitState(t, a, host.StateLive)
+		b, _ := h.Get("b")
+		if b.State() != host.StateIdle {
+			t.Fatalf("b not evicted: %s", states(h))
+		}
+		// A busy session is never evicted: with both live ones busy, a third
+		// start fails.
+		for _, s := range []host.Session{a, c} {
+			ch, _ := s.Events(ctx, s.Log().Last())
+			if err := h.Send(ctx, s.ID(), "tool Bash"); err != nil {
+				t.Fatal(err)
+			}
+			for e := range ch {
+				if e.Kind == host.EventApproval {
+					break
+				}
+			}
+		}
+		if err := h.Send(ctx, "b", "x"); !errors.Is(err, host.ErrTooManyLive) {
+			t.Fatalf("Send with all busy = %v (%s)", err, states(h))
+		}
+		if err := h.Reacquire(ctx, "b"); !errors.Is(err, host.ErrTooManyLive) {
+			t.Fatal(err)
+		}
+		for _, s := range []host.Session{a, c} {
+			_ = s.Approve(ctx, s.Pending()[0].ID, host.Decision{})
+			waitState(t, s, host.StateLive)
+		}
+		if err := h.Reacquire(ctx, "b"); err != nil {
+			t.Fatal(err)
+		}
+		if n := countLive(h); n != 2 {
+			t.Fatalf("%d live: %s", n, states(h))
+		}
+	})
+
+	t.Run("idle eviction", func(t *testing.T) {
+		h, _ := fakeHost(t, host.Config{IdleAfter: 80 * time.Millisecond})
+		s, _ := h.Create(host.Spec{ID: "a"})
+		if err := h.Send(context.Background(), "a", "hi"); err != nil {
+			t.Fatal(err)
+		}
+		waitState(t, s, host.StateLive)
+		waitState(t, s, host.StateIdle)
+		if l := h.List(); l[0].LastActive.IsZero() || l[0].LastSeq == 0 {
+			t.Fatalf("info = %+v", l[0])
+		}
+		// A session waiting on an approval is busy: never stopped as idle.
+		ch, _ := s.Events(context.Background(), s.Log().Last())
+		if err := h.Send(context.Background(), "a", "tool Bash"); err != nil {
+			t.Fatal(err)
+		}
+		for e := range ch {
+			if e.Kind == host.EventApproval {
+				break
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+		if s.State() != host.StateBusy {
+			t.Fatalf("busy session stopped: %s", s.State())
+		}
+	})
+
+	t.Run("shutdown ends turns and keeps sessions", func(t *testing.T) {
+		h, made := fakeHost(t, host.Config{})
+		ctx := context.Background()
+		for _, id := range []string{"a", "b"} {
+			_, _ = h.Create(host.Spec{ID: id})
+		}
+		_ = h.Send(ctx, "a", "hi")
+		b, _ := h.Get("b")
+		ch, _ := b.Events(ctx, 0)
+		_ = h.Send(ctx, "b", "tool Bash") // waits on an approval
+		for e := range ch {
+			if e.Kind == host.EventApproval {
+				break
+			}
+		}
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := h.Shutdown(sctx); err != nil {
+			t.Fatal(err)
+		}
+		for id, s := range made {
+			if s.State() != host.StateIdle {
+				t.Errorf("%s after shutdown: %s", id, s.State())
+			}
+		}
+		if len(h.List()) != 2 {
+			t.Fatal("sessions dropped")
+		}
+		if err := h.Send(ctx, "a", "x"); !errors.Is(err, host.ErrShutdown) {
+			t.Fatal(err)
+		}
+		if _, err := h.Create(host.Spec{ID: "c"}); !errors.Is(err, host.ErrShutdown) {
+			t.Fatal(err)
+		}
+		if err := h.Shutdown(ctx); err != nil {
+			t.Fatal("second shutdown", err)
+		}
+	})
+
+	if _, err := host.New(host.Config{}); err == nil {
+		t.Fatal("New without Open")
+	}
+}
+
+func countLive(h *host.Host) int {
+	n := 0
+	for _, i := range h.List() {
+		if i.State == host.StateLive || i.State == host.StateBusy {
+			n++
+		}
+	}
+	return n
+}
+
+// stuckStop is a fake whose Stop fails or hangs.
+type stuckStop struct {
+	*hosttest.Session
+	err   error
+	block chan struct{}
+}
+
+func (s *stuckStop) Stop(ctx context.Context) error {
+	if s.block != nil {
+		select {
+		case <-s.block:
+		case <-ctx.Done():
+		}
+	}
+	if s.err != nil {
+		return s.err
+	}
+	return s.Session.Stop(ctx)
+}
+
+func TestHostStopFailures(t *testing.T) {
+	ctx := context.Background()
+	block := make(chan struct{})
+	defer close(block)
+	h, err := host.New(host.Config{MaxLive: 1, Open: func(spec host.Spec) (host.Session, error) {
+		switch spec.ID {
+		case "fails":
+			return &stuckStop{Session: hosttest.New(spec.ID), err: errors.New("boom")}, nil
+		case "hangs":
+			return &stuckStop{Session: hosttest.New(spec.ID), block: block}, nil
+		}
+		return hosttest.New(spec.ID), nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"fails", "hangs", "other"} {
+		_, _ = h.Create(host.Spec{ID: id})
+	}
+	if err := h.Send(ctx, "fails", "hi"); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := h.Get("fails")
+	waitState(t, s, host.StateLive)
+	if err := h.Send(ctx, "other", "hi"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("make room with a failing Stop = %v", err)
+	}
+	// Shutdown reports a failing Stop, and gives up on a hanging one at ctx.
+	sctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if err := h.Shutdown(sctx); err == nil {
+		t.Fatal("shutdown hid a failure")
+	}
+
+	h2, _ := host.New(host.Config{Open: func(spec host.Spec) (host.Session, error) {
+		return &stuckStop{Session: hosttest.New(spec.ID), err: errors.New("boom")}, nil
+	}})
+	_, _ = h2.Create(host.Spec{ID: "x"})
+	if err := h2.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "x: boom") {
+		t.Fatalf("shutdown error = %v", err)
+	}
+}
+
+// Two Creates that the Opener gives the same id: the second is refused and
+// its session closed.
+func TestHostCreateSameIDFromOpener(t *testing.T) {
+	var made []*hosttest.Session
+	h, _ := host.New(host.Config{Open: func(host.Spec) (host.Session, error) {
+		s := hosttest.New("same")
+		made = append(made, s)
+		return s, nil
+	}})
+	defer h.Shutdown(context.Background())
+	if _, err := h.Create(host.Spec{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Create(host.Spec{}); !errors.Is(err, host.ErrExists) {
+		t.Fatal(err)
+	}
+	if made[1].State() != host.StateClosed {
+		t.Fatal("refused session not closed")
+	}
+}
