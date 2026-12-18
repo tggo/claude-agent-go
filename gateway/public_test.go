@@ -83,3 +83,40 @@ func TestConnectPublicOnlyRefusesAnInternalAddress(t *testing.T) {
 		}
 	}
 }
+
+// With an outbound proxy configured, a dial-time check would only see the
+// proxy's address and let a private target through. PublicOnly therefore
+// connects to the upstream directly: the private target is refused and the
+// proxy is never asked; with PublicOnly off the same route does use the proxy.
+func TestRoutePublicOnlyDoesNotGoThroughAnOutboundProxy(t *testing.T) {
+	proxyHits := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { proxyHits++ }))
+	defer proxy.Close()
+	pu, _ := url.Parse(proxy.URL)
+	old := routeProxyFunc
+	routeProxyFunc = http.ProxyURL(pu)
+	defer func() { routeProxyFunc = old }()
+
+	// A private address that is not loopback, so the proxy would be used for it.
+	const upstream = "http://10.255.255.1:80"
+	for _, publicOnly := range []bool{true, false} {
+		proxyHits = 0
+		g, err := New(Config{PublicOnly: publicOnly, Routes: []Route{{Name: "mcp", Upstream: upstream, Header: "x-k", Value: "v"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := httptest.NewServer(g)
+		resp, err := http.Get(gw.URL + "/r/mcp/x")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		gw.Close()
+		if publicOnly && (proxyHits != 0 || resp.StatusCode != http.StatusBadGateway) {
+			t.Errorf("PublicOnly: status %d, proxy hits %d; want 502 and the proxy untouched", resp.StatusCode, proxyHits)
+		}
+		if !publicOnly && proxyHits != 1 {
+			t.Errorf("default: proxy hits %d; want 1 (the test must be able to tell the two apart)", proxyHits)
+		}
+	}
+}
