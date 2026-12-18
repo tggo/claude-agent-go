@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,6 +310,10 @@ func TestSession_SendDuringTurn(t *testing.T) {
 			switch e.Kind {
 			case EventSent:
 				log = append(log, "sent:"+e.Text[:1])
+			case EventAccepted:
+				// The CLI's echo (--replay-user-messages) says where it took
+				// the message: B joins A's running turn.
+				log = append(log, fmt.Sprintf("taken:%s(steer=%v)", e.Text[:1], e.Steer))
 			case EventStream:
 				ev := e.Stream
 				switch {
@@ -373,7 +378,7 @@ func TestSession_SendDuringTurn(t *testing.T) {
 	joined := strings.Join(log, " ")
 	mu.Unlock()
 	t.Logf("events: %s", joined)
-	order := []string{"sent:A", "tool_use", "sent:B", "tool_result", "answer:B", "result"}
+	order := []string{"sent:A", "taken:A(steer=false)", "tool_use", "sent:B", "tool_result", "taken:B(steer=true)", "answer:B", "result"}
 	pos := 0
 	for _, want := range order {
 		i := strings.Index(joined[pos:], want)
@@ -382,4 +387,47 @@ func TestSession_SendDuringTurn(t *testing.T) {
 		}
 		pos += i + len(want)
 	}
+}
+
+// TestSession_QueryRightAfterSend: a Query written while the turn of an
+// earlier Send is still running, in a turn with no step left to fold it
+// into, gets a turn of its own and that turn's answer, not the earlier one
+// (the result of A arrives after the Query started).
+func TestSession_QueryRightAfterSend(t *testing.T) {
+	env := fakeClaude(t, func(r fakeapi.Request) fakeapi.Reply {
+		last := r.Last().Text
+		switch {
+		case strings.Contains(last, "MSG-B"):
+			return fakeapi.Text("REPLY-B")
+		case strings.Contains(last, "MSG-A"):
+			return fakeapi.Text("REPLY-A")
+		}
+		return fakeapi.Text("?")
+	})
+	var log eventLog
+	s, err := OpenSession(SessionConfig{Config: Config{
+		Model: "haiku", MaxTurns: 2, WorkDir: t.TempDir(), Env: env, OnEvent: log.add,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := s.Send(ctx, "MSG-A"); err != nil {
+		t.Fatal(err)
+	}
+	turn, err := s.Query(ctx, "MSG-B", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Text != "REPLY-B" {
+		t.Fatalf("Query(MSG-B) = %q; events: %s", turn.Text, log.kinds())
+	}
+	acc := log.accepted()
+	if len(acc) != 2 || acc[0].Text != "MSG-A" || acc[1].Text != "MSG-B" || acc[1].Steer {
+		t.Fatalf("accepted = %+v", acc)
+	}
+	waitFor(t, "idle", func() bool { return !s.Busy() })
+	t.Logf("events: %s", log.kinds())
 }

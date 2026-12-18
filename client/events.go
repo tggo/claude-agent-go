@@ -14,6 +14,11 @@ type EventKind string
 const (
 	// EventSent: a user message was written to the CLI (Text, Steer).
 	EventSent EventKind = "sent"
+	// EventAccepted: the CLI took a sent message into a turn (Text, Stream =
+	// the CLI's echo of it). Steer is true when it was folded into the
+	// running turn, false when it starts a new turn. Messages are taken in
+	// the order they were sent.
+	EventAccepted EventKind = "accepted"
 	// EventStream: a line the CLI wrote (Stream). A turn ends with the line
 	// for which Stream.IsResult() is true.
 	EventStream EventKind = "stream"
@@ -41,10 +46,13 @@ type Event struct {
 	Time   time.Time
 	Stream *claudecli.StreamEvent // EventStream
 	Text   string                 // EventSent: the message
-	// Steer is true on EventSent when a turn was already running. The CLI does
-	// not queue such a message as a turn of its own: it hands it to the model
-	// at the next step of the running turn, and that turn ends with one result
-	// for both messages (verified on CLI 2.1.352).
+	// Steer on EventAccepted is true when the CLI folded the message into
+	// the running turn: it hands it to the model at the next step of that
+	// turn, which ends with one result for both messages. A turn with no next
+	// step (no tool call left) does not take it: the message then starts a
+	// turn of its own (verified on CLI 2.1.352).
+	// On EventSent, Steer only says a turn was running when the message was
+	// written; EventAccepted says what the CLI did with it.
 	Steer bool
 	// Resumed is set on EventStarted when the process continues an existing
 	// transcript (--resume).
@@ -53,7 +61,9 @@ type Event struct {
 	// Permission is set on EventPermission and EventPermissionDone.
 	Permission *PermissionEvent
 
-	epoch int64 // EventStream: results read before this line (see Client.results)
+	epoch   int64 // EventStream: results read before this line (see Client.results)
+	taken   int64 // EventStream: echoes read before this line
+	echoing bool  // EventStream: the CLI had echoed a message before this line
 }
 
 func (c *Client) emitPermission(kind EventKind, pe PermissionEvent) {
@@ -69,18 +79,43 @@ func (c *Client) emitPermission(kind EventKind, pe PermissionEvent) {
 // folds the message into the running turn, see Event.Steer. Safe to call from
 // any goroutine.
 func (c *Client) Send(ctx context.Context, prompt string) error {
+	return c.send(ctx, prompt, nil)
+}
+
+// send writes one message. numbered, when set, gets the message's number
+// before it is written, so a Query knows which echo is its own before the
+// CLI can echo it.
+func (c *Client) send(ctx context.Context, prompt string, numbered func(seq int64)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if c.closed.Load() {
 		return fmt.Errorf("client is closed")
 	}
-	steer := c.busy.Swap(true)
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+
+	c.turnMu.Lock()
+	steer := c.busy.Load()
+	c.sent++
+	seq := c.sent
+	c.busy.Store(true)
+	c.turnMu.Unlock()
+	if numbered != nil {
+		numbered(seq)
+	}
 	if err := c.writeLine(userMessage{
 		Type:    "user",
 		Message: userMessageBody{Role: "user", Content: prompt},
 	}); err != nil {
-		c.busy.Store(steer)
+		c.turnMu.Lock()
+		c.sent--
+		if c.echoing {
+			c.busy.Store(c.open || c.taken < c.sent)
+		} else {
+			c.busy.Store(steer)
+		}
+		c.turnMu.Unlock()
 		return err
 	}
 	c.enqueue(Event{Kind: EventSent, Text: prompt, Steer: steer})
@@ -90,6 +125,6 @@ func (c *Client) Send(ctx context.Context, prompt string) error {
 // Done is closed when the claude process has exited.
 func (c *Client) Done() <-chan struct{} { return c.done }
 
-// Busy reports whether a turn is running: a message was sent and its result
-// has not arrived yet.
+// Busy reports whether a turn is running or a sent message waits for one:
+// some message has not been answered by a result yet.
 func (c *Client) Busy() bool { return c.busy.Load() }

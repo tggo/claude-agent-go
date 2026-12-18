@@ -176,9 +176,9 @@ func printEvent(say func(string, ...any), e client.Event) {
 		say("  [claude stopping: %s]", e.Text)
 	case client.EventExited:
 		say("  [claude exited: %v]", e.Err)
-	case client.EventSent:
+	case client.EventAccepted:
 		if e.Steer {
-			say("  [sent into the running turn]")
+			say("  [taken into the running turn]")
 		}
 	case client.EventPermission:
 		say("? %s wants to run: %s — /allow or /deny [reason]", e.Permission.ToolName, oneLine(string(e.Permission.Input)))

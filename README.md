@@ -193,16 +193,20 @@ s, _ := client.OpenSession(client.SessionConfig{
 defer s.Close()
 
 _ = s.Send(ctx, "add a test for the parser") // returns at once; the reply comes on OnEvent
-_ = s.Send(ctx, "and run it")                // sent while the turn runs: steers that turn
+_ = s.Send(ctx, "and run it")                // sent while the turn runs: usually steers that turn
 history, _ := s.History(sessions.HistoryOptions{}) // for a UI that connects late
 _ = history
 ```
 
 Facts this relies on, checked against CLI 2.1.352 by integration tests:
 
-- A message sent while a turn runs is not queued as a turn of its own: the CLI
-  hands it to the model at the next step, and the turn ends with one result for
-  both (`Event.Steer` marks it).
+- A message sent while a turn runs is handed to the model at the turn's next
+  step, and the turn ends with one result for both. If the turn has no next
+  step (no tool call left), the message starts a turn of its own. The SDK runs
+  the CLI with `--replay-user-messages`, whose echo of each message says which
+  it was: `EventAccepted`, with `Steer` set for a folded message. `Query`
+  answers with the result of the turn that holds its own message, never an
+  earlier one.
 - The CLI waits for a `can_use_tool` answer as long as it takes. When
   `ApprovalTimeout` runs out the SDK answers with a deny (`ApprovalTimeoutMessage`),
   never an allow, and the turn goes on. If the SDK answered with a protocol error

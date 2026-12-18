@@ -51,6 +51,11 @@ type StreamEvent struct {
 	// agent. Filter on it to keep sub-agent chatter out of the main transcript.
 	ParentToolUseID string `json:"parent_tool_use_id,omitempty"`
 
+	// IsReplay marks a user line that echoes a message the host wrote to
+	// stdin (--replay-user-messages). The CLI writes it when it takes the
+	// message into a turn.
+	IsReplay bool `json:"isReplay,omitempty"`
+
 	// Raw is the original line bytes, set by ParseStreamLine. Useful for event
 	// types the SDK does not model (e.g. rate_limit_event) — Unmarshal it
 	// yourself for the fields you need.

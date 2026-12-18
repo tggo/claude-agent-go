@@ -114,16 +114,8 @@ func (s *Session) emit(e Event) {
 		e.Time = time.Now()
 	}
 	s.lastActive.Store(e.Time.UnixNano())
-	if e.Kind == EventStream {
-		switch e.Stream.Type {
-		case "user", "assistant", "result":
-			// The CLI has taken a message: the transcript exists now, so a
-			// restart must resume it rather than start a new one.
-			s.hasTranscript.Store(true)
-		}
-		if e.Stream.IsResult() {
-			s.armIdle()
-		}
+	if e.Kind == EventStream && e.Stream.IsResult() {
+		s.armIdle()
 	}
 	if s.onEvent == nil {
 		return
@@ -131,6 +123,17 @@ func (s *Session) emit(e Event) {
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
 	s.onEvent(e)
+}
+
+// sawLine runs on the read loop for every line, before OnEvent: once the CLI
+// has taken a message the transcript exists, so a restart must resume it
+// rather than start a new one. Recorded here, not in emit, so a dead process
+// whose last events still wait for a slow OnEvent is restarted right.
+func (s *Session) sawLine(ev *claudecli.StreamEvent) {
+	switch ev.Type {
+	case "user", "assistant", "result":
+		s.hasTranscript.Store(true)
+	}
 }
 
 // ensure returns a live process, starting one (taking the lock first) when
@@ -146,12 +149,13 @@ func (s *Session) ensure(ctx context.Context) (*Client, error) {
 		_ = c.Close() // reap the dead one; its exit was already reported
 		s.cur.Store(nil)
 	}
+	locked := false // this call took the lock: drop it again if New fails
 	if s.cfg.LockDir != "" && s.lock == nil {
 		l, err := LockSession(s.cfg.LockDir, s.cfg.ID, s.cfg.Holder)
 		if err != nil {
 			return nil, err
 		}
-		s.lock = l
+		s.lock, locked = l, true
 	}
 	cfg := s.cfg.Config
 	resumed := s.hasTranscript.Load()
@@ -161,9 +165,14 @@ func (s *Session) ensure(ctx context.Context) (*Client, error) {
 		cfg.SessionID = s.cfg.ID
 	}
 	cfg.OnEvent = s.emit
+	cfg.onRead = s.sawLine
 	cfg.startEvent = &Event{Kind: EventStarted, Resumed: resumed}
 	c, err := New(ctx, cfg)
 	if err != nil {
+		if locked {
+			_ = s.lock.Unlock()
+			s.lock = nil
+		}
 		return nil, err
 	}
 	s.cur.Store(c)
@@ -253,8 +262,13 @@ func (s *Session) Release(ctx context.Context) error {
 func (s *Session) Reacquire(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.ensure(ctx)
-	return err
+	if _, err := s.ensure(ctx); err != nil {
+		return err
+	}
+	// A process nobody sends to must still stop after IdleTimeout.
+	s.lastActive.Store(time.Now().UnixNano())
+	s.armIdleLocked()
+	return nil
 }
 
 // Close stops the process and drops the lock for good.

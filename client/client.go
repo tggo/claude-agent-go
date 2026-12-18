@@ -34,6 +34,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -131,6 +132,11 @@ type Config struct {
 	// EventStarted), queued before anything the process writes.
 	startEvent *Event
 
+	// onRead, when set, sees every stream line as it is read, before the
+	// event queue: a Session uses it to know a transcript exists even when
+	// its OnEvent lags behind.
+	onRead func(*claudecli.StreamEvent)
+
 	// denyOtherTools is set by applyClientDefaults: OnAskUser without CanUseTool
 	// and without a permissive mode (bypassPermissions / SkipPermissions).
 	denyOtherTools bool
@@ -193,13 +199,25 @@ type Client struct {
 	stdin      io.WriteCloser
 	stderrTail *tailBuffer
 
-	busy atomic.Bool // a turn is running (see Busy)
+	busy atomic.Bool // a turn is running or a message waits (see Busy)
 
 	// results counts the result lines read so far. Each event carries the
 	// count at the time it was read (Event.epoch), so a Query can skip the
 	// events of turns that ended before it started, even when the pump has
 	// not handed them out yet.
 	results atomic.Int64
+
+	// Turn accounting by the CLI's echoes (--replay-user-messages), under
+	// turnMu: sent counts messages written, taken the echoes read, open is
+	// true from an echo to the next result. A CLI (or a fake) that never
+	// echoes leaves echoing false: then busy runs from a write to the next
+	// result, as before echoes were used.
+	sendMu  sync.Mutex // one Send at a time: write order = sequence order
+	turnMu  sync.Mutex
+	sent    int64
+	taken   int64
+	open    bool
+	echoing bool
 
 	// waiter is the Query that wants this turn's stream events, if any.
 	waiterMu sync.Mutex
@@ -374,6 +392,9 @@ func buildClientArgs(cfg Config) []string {
 		"--input-format", "stream-json",
 		"--output-format", "stream-json",
 		"--verbose",
+		// The CLI echoes each user message when it takes it into a turn: the
+		// echo, not the time of the write, says which turn a message is in.
+		"--replay-user-messages",
 		"--model", cfg.Model,
 		"--max-turns", strconv.Itoa(cfg.MaxTurns),
 	}
@@ -447,12 +468,10 @@ func (c *Client) readLoop(stdout io.Reader) {
 			continue
 		}
 		if ev := claudecli.ParseStreamLine(cp); ev != nil {
-			e := Event{Kind: EventStream, Stream: ev, epoch: c.results.Load()}
-			if ev.IsResult() {
-				c.busy.Store(false)
-				c.results.Add(1)
+			if c.cfg.onRead != nil {
+				c.cfg.onRead(ev)
 			}
-			c.enqueue(e)
+			c.enqueue(c.account(ev))
 		}
 	}
 	werr := c.proc.Wait()
@@ -482,9 +501,60 @@ func (c *Client) enqueue(ev Event) {
 	c.qmu.Unlock()
 }
 
+// account updates the turn state for one line read from the CLI and returns
+// its event. Only the read loop calls it.
+func (c *Client) account(ev *claudecli.StreamEvent) Event {
+	c.turnMu.Lock()
+	defer c.turnMu.Unlock()
+	if ev.Type == "user" && ev.IsReplay {
+		// The CLI took a message: into the running turn when one is open,
+		// else as the start of a new turn.
+		steer := c.open
+		c.taken++
+		c.open, c.echoing = true, true
+		c.busy.Store(true)
+		return Event{Kind: EventAccepted, Stream: ev, Text: userText(ev), Steer: steer}
+	}
+	e := Event{Kind: EventStream, Stream: ev, epoch: c.results.Load(), taken: c.taken, echoing: c.echoing}
+	if ev.IsResult() {
+		c.open = false
+		c.results.Add(1)
+		// A message written but not yet taken starts the next turn.
+		c.busy.Store(c.echoing && c.taken < c.sent)
+	}
+	return e
+}
+
+// userText is the text of a user line's message.
+func userText(ev *claudecli.StreamEvent) string {
+	var m struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(ev.Message, &m) != nil {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(m.Content, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(m.Content, &blocks)
+	var parts []string
+	for _, b := range blocks {
+		if b.Type == "text" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 // turnWaiter is a Query waiting for the stream events of its turn.
 type turnWaiter struct {
 	from int64 // results read when the Query started; older events are not its own
+	seq  int64 // its message's number (Client.sent), once written; under waiterMu
 	ch   chan *claudecli.StreamEvent
 	gone chan struct{} // closed when the Query returns
 }
@@ -515,8 +585,9 @@ func (c *Client) pump() {
 		}
 		c.waiterMu.Lock()
 		w := c.waiter
+		ok := w != nil && w.wants(ev)
 		c.waiterMu.Unlock()
-		if w == nil || ev.epoch < w.from {
+		if !ok {
 			continue
 		}
 		select {
@@ -525,6 +596,18 @@ func (c *Client) pump() {
 		case <-c.closing:
 		}
 	}
+}
+
+// wants reports whether a stream event belongs to the waiting Query's turn.
+// When the CLI echoes, that is everything read after the echo of the Query's
+// own message, so a result the CLI printed before taking the message (the end
+// of an earlier turn) is never taken for its answer. Without echoes it is
+// everything read after the Query started. Callers hold waiterMu.
+func (w *turnWaiter) wants(ev Event) bool {
+	if ev.echoing {
+		return w.seq > 0 && ev.taken >= w.seq
+	}
+	return ev.epoch >= w.from
 }
 
 // userMessage is the stdin envelope for a user turn.
@@ -555,8 +638,10 @@ func (c *Client) writeLine(v any) error {
 // event, returning the accumulated Turn. onEvent, if non-nil, is called for
 // every stream event of this turn (assistant deltas, system, result) as they
 // arrive — the seam for live UI or heartbeats. Concurrent Query calls are
-// serialized. If a turn started by Send is still running, the CLI folds this
-// prompt into it (see Event.Steer) and Query returns at that turn's result.
+// serialized. If a turn started by Send is still running, the CLI may fold
+// this prompt into it (see EventAccepted) and Query returns at that turn's
+// result. The turn's events start at the CLI's echo of the prompt; lines the
+// CLI wrote before it took the prompt go to Config.OnEvent only.
 // Events that arrive between Query calls are not part of any Turn; see
 // Config.OnEvent.
 func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecli.StreamEvent)) (*Turn, error) {
@@ -579,7 +664,12 @@ func (c *Client) Query(ctx context.Context, prompt string, onEvent func(claudecl
 		close(w.gone)
 	}()
 
-	if err := c.Send(ctx, prompt); err != nil {
+	err := c.send(ctx, prompt, func(seq int64) {
+		c.waiterMu.Lock()
+		w.seq = seq
+		c.waiterMu.Unlock()
+	})
+	if err != nil {
 		return nil, err
 	}
 
