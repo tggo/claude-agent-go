@@ -113,6 +113,10 @@ func TestStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Compact starts the agent too: its result sets the state like Send's.
+	if err := s.Compact(ctx); !errors.Is(err, host.ErrHeld) || s.State() != host.StateHeld {
+		t.Fatalf("compact while held: %v, %s", err, s.State())
+	}
 	err = s.Reacquire(ctx)
 	if !errors.Is(err, host.ErrHeld) || !errors.Is(err, client.ErrHeldElsewhere) || s.State() != host.StateHeld {
 		t.Fatalf("held: %v, %s", err, s.State())

@@ -42,6 +42,9 @@ func addWorktree(ctx context.Context, root string, spec Spec) (Spec, func(), err
 	if root == "" {
 		root = filepath.Join(filepath.Dir(repo), filepath.Base(repo)+"-sessions")
 	}
+	if root, err = filepath.Abs(root); err != nil { // git would take it relative to the repo
+		return spec, nil, err
+	}
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
 	name := hex.EncodeToString(b)

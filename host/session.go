@@ -92,6 +92,10 @@ type Session interface {
 	SetModel(ctx context.Context, model string) error
 	SetPermissionMode(ctx context.Context, mode string) error
 	Compact(ctx context.Context) error
+	// SpentUSD is what the turns of this Session object cost so far (the
+	// sum of TurnResult.CostUSD), counted before each turn_end event is
+	// logged. The host adds what the registry kept from earlier objects.
+	SpentUSD() float64
 	// Approve answers a pending approval. ErrUnknownApproval if it is not
 	// pending.
 	Approve(ctx context.Context, id string, d Decision) error

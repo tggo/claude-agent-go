@@ -114,6 +114,26 @@ func TestHostWorktree(t *testing.T) {
 		t.Fatal("WorkDir and Worktree both accepted")
 	}
 
+	// A relative WorktreeDir is taken from the host's working directory,
+	// not the repo's.
+	t.Chdir(t.TempDir())
+	h3, _ := host.New(host.Config{WorktreeDir: "rel-wt", Open: func(s host.Spec) (host.Session, error) { opened = append(opened, s); return hosttest.New(s.ID), nil }})
+	defer h3.Shutdown(context.Background())
+	if _, err := h3.Create(host.Spec{ID: "r", Worktree: &host.Worktree{Repo: repo}}); err != nil {
+		t.Fatal(err)
+	}
+	wr := opened[len(opened)-1].Worktree.Dir
+	cwd, _ := os.Getwd()
+	if !filepath.IsAbs(wr) || filepath.Dir(wr) != filepath.Join(cwd, "rel-wt") {
+		t.Fatalf("relative root gave %s", wr)
+	}
+	if _, err := os.Stat(wr); err != nil {
+		t.Fatal(err)
+	}
+	if err := h3.Remove("r"); err != nil {
+		t.Fatal(err)
+	}
+
 	// Default root: "<repo>-sessions" next to the repo.
 	h2, _ := host.New(host.Config{Open: func(s host.Spec) (host.Session, error) { opened = append(opened, s); return hosttest.New(s.ID), nil }})
 	defer h2.Shutdown(context.Background())

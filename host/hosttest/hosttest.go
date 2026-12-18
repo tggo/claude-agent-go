@@ -34,7 +34,8 @@ type Session struct {
 	heldBy   *string // shared "lock"; non-nil and != id = held
 	model    string
 	mode     string
-	cost     float64  // per turn
+	cost     float64 // per turn
+	spent    float64
 	Messages []string // what was sent, in order (read under Lock)
 }
 
@@ -196,6 +197,7 @@ func (s *Session) turn(ctx context.Context, text string) {
 	}
 	s.mu.Lock()
 	model, cost := s.model, s.cost
+	s.spent += cost
 	s.mu.Unlock()
 	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text, Model: model, CostUSD: cost}})
 	s.mu.Lock()
@@ -214,6 +216,12 @@ func (s *Session) Interrupt(context.Context) error {
 		cancel()
 	}
 	return nil
+}
+
+func (s *Session) SpentUSD() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.spent
 }
 
 // SetTurnCost makes every turn report this cost.

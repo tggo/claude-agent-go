@@ -635,7 +635,7 @@ func TestHostSpendCaps(t *testing.T) {
 		turnDone(t, h2, id, "x")
 	}
 	err = h2.Send(ctx, "b", "over")
-	if !errors.As(err, &capErr) || !capErr.Host || !strings.Contains(err.Error(), "host budget") {
+	if !errors.As(err, &capErr) || !capErr.Host || capErr.MaxUSD != 4.5 || !strings.Contains(err.Error(), "host budget") {
 		t.Fatalf("Send over the host budget = %v", err)
 	}
 	if b.SessionSpent("a") != 3 || b.SessionSpent("b") != 2 {
@@ -668,5 +668,126 @@ func TestHostSendParts(t *testing.T) {
 	b, _ := json.Marshal(host.Part{Image: &host.Image{MediaType: "image/png", Data: hosttest.PNG}})
 	if err := json.Unmarshal(b, &round); err != nil || !bytes.Equal(round.Image.Data, hosttest.PNG) {
 		t.Fatalf("JSON round trip: %s, %v", b, err)
+	}
+}
+
+// costly is a session whose cost shows only in SpentUSD (no turn_end event
+// carries it), and whose Stop adds the cost of the turn it interrupts.
+type costly struct {
+	*hosttest.Session
+	mu        sync.Mutex
+	spent     float64
+	stopAdds  float64
+	sendGate  chan struct{} // when set, Send waits on it
+	stops     int
+	stopsInOp int // Stop calls while a Send was running
+	inSend    bool
+}
+
+func (c *costly) SpentUSD() float64 { c.mu.Lock(); defer c.mu.Unlock(); return c.spent }
+
+func (c *costly) Stop(ctx context.Context) error {
+	c.mu.Lock()
+	c.spent += c.stopAdds
+	c.stops++
+	if c.inSend {
+		c.stopsInOp++
+	}
+	c.mu.Unlock()
+	return c.Session.Stop(ctx)
+}
+
+func (c *costly) Send(ctx context.Context, text string) error {
+	c.mu.Lock()
+	c.inSend = true
+	gate := c.sendGate
+	c.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	err := c.Session.Send(ctx, text)
+	c.mu.Lock()
+	c.inSend = false
+	c.mu.Unlock()
+	return err
+}
+
+// Costs come from SpentUSD, not from events: none is lost when the watcher
+// misses events, and Shutdown counts the cost of the turn it interrupts.
+func TestHostCostsDoNotDependOnEvents(t *testing.T) {
+	reg, _ := host.OpenRegistry(t.TempDir())
+	b := budget.New(100)
+	var c *costly
+	h, _ := host.New(host.Config{Registry: reg, Budget: b, Open: func(s host.Spec) (host.Session, error) {
+		c = &costly{Session: hosttest.New(s.ID), stopAdds: 0.25}
+		return c, nil
+	}})
+	_, _ = h.Create(host.Spec{ID: "a", MaxCostUSD: 1})
+	c.mu.Lock()
+	c.spent = 1 // spent with no event at all
+	c.mu.Unlock()
+	if err := h.Send(context.Background(), "a", "x"); !errors.Is(err, host.ErrSpendCap) {
+		t.Fatalf("Send past a cap seen only in SpentUSD: %v", err)
+	}
+	if b.SessionSpent("a") != 1 {
+		t.Fatalf("budget got %v", b.SessionSpent("a"))
+	}
+	if err := h.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	recs, _ := reg.Load()
+	if recs[0].SpentUSD != 1.25 || b.SessionSpent("a") != 1.25 {
+		t.Fatalf("after shutdown: record %v, budget %v (the interrupted turn's 0.25 lost)", recs[0].SpentUSD, b.SessionSpent("a"))
+	}
+}
+
+// Eviction never stops a session while a Send is starting a turn in it.
+func TestHostEvictionWaitsForASend(t *testing.T) {
+	made := map[string]*costly{}
+	var mu sync.Mutex
+	h, _ := host.New(host.Config{MaxLive: 1, Open: func(s host.Spec) (host.Session, error) {
+		c := &costly{Session: hosttest.New(s.ID)}
+		mu.Lock()
+		made[s.ID] = c
+		mu.Unlock()
+		return c, nil
+	}})
+	defer h.Shutdown(context.Background())
+	ctx := context.Background()
+	_, _ = h.Create(host.Spec{ID: "a"})
+	_, _ = h.Create(host.Spec{ID: "b"})
+	a := made["a"]
+	if err := a.Reacquire(ctx); err != nil { // live, idle: an eviction candidate
+		t.Fatal(err)
+	}
+	gate := make(chan struct{})
+	a.mu.Lock()
+	a.sendGate = gate
+	a.mu.Unlock()
+	sent := make(chan error, 1)
+	go func() { sent <- h.Send(ctx, "a", "tool Bash") }() // stays busy: waits for approval
+	for {
+		a.mu.Lock()
+		in := a.inSend
+		a.mu.Unlock()
+		if in {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	bErr := make(chan error, 1)
+	go func() { bErr <- h.Send(ctx, "b", "hi") }()
+	time.Sleep(50 * time.Millisecond) // b's start looks for room now
+	close(gate)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-bErr; !errors.Is(err, host.ErrTooManyLive) {
+		t.Fatalf("b: %v (a is busy, there is no room)", err)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.stops != 0 {
+		t.Fatalf("a stopped %d times (%d during its Send)", a.stops, a.stopsInOp)
 	}
 }

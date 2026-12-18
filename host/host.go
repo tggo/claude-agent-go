@@ -133,36 +133,26 @@ type entry struct {
 	saveMu    sync.Mutex // one registry write per session at a time
 	stopWatch func()     // ends the watcher (see watch)
 
-	// Under mu, kept by the watcher: what the turns cost so far, the seq of
-	// the last event it handled, and whether it has ended.
-	spent       float64
-	seen        int64
-	watchEnded  bool
-	seenChanged *sync.Cond // on mu
+	// opMu is held while an operation that may start the agent or a turn
+	// runs (start, change); eviction only stops a session whose opMu it
+	// can take, so it never stops one a Send is starting a turn in.
+	opMu sync.Mutex
+
+	// Under mu: what turns cost before this Session object (from the
+	// registry), and how much of s.SpentUSD() went to the host Budget.
+	base, budgeted float64
 }
 
 func newEntry(spec Spec, s Session, created, active time.Time, spent float64) *entry {
-	e := &entry{spec: spec, s: s, created: created, active: active, spent: spent}
-	e.seenChanged = sync.NewCond(&e.mu)
-	return e
+	return &entry{spec: spec, s: s, created: created, active: active, base: spent}
 }
 
-// caughtUp waits until the watcher has handled every event logged before
-// the call (so the cost of a turn that just ended is counted), the watcher
-// ended, or ctx ends.
-func (e *entry) caughtUp(ctx context.Context) {
-	target := e.s.Log().Last()
-	stop := context.AfterFunc(ctx, func() {
-		e.mu.Lock()
-		e.seenChanged.Broadcast()
-		e.mu.Unlock()
-	})
-	defer stop()
+// spent is what the session's turns cost so far, over every process.
+func (e *entry) spent() float64 {
+	cur := e.s.SpentUSD()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	for e.seen < target && !e.watchEnded && ctx.Err() == nil {
-		e.seenChanged.Wait()
-	}
+	return e.base + cur
 }
 
 // RestartReason is the message on an approval that was pending when the
@@ -224,8 +214,9 @@ func (h *Host) saveWith(e *entry, pending []Approval) error {
 	e.saveMu.Lock()
 	defer e.saveMu.Unlock()
 	e.mu.Lock()
-	spec, spent := e.spec, e.spent
+	spec := e.spec
 	e.mu.Unlock()
+	spent := e.spent()
 	if pending == nil {
 		pending = e.s.Pending()
 	}
@@ -236,54 +227,40 @@ func (h *Host) saveWith(e *entry, pending []Approval) error {
 	})
 }
 
-// watch follows e's events for the session's life: it adds each turn's
-// cost to the session (and the host Budget), and saves the record when an
-// approval opens or settles, a turn ends or the agent exits, so the registry
-// is current even if the host crashes. It runs until e.stopWatch.
+// watch follows e's events for the session's life: it saves the record
+// when an approval opens or settles, a turn ends or the agent exits, so the
+// registry is current even if the host crashes, and passes turn costs on to
+// the host Budget. It runs until e.stopWatch. Costs come from
+// Session.SpentUSD, not from the events, so a watcher that falls behind
+// loses none.
 func (h *Host) watch(e *entry) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	e.stopWatch = func() { cancel(); <-done }
 	cursor := e.s.Log().Last() // now, so no event after this call is missed
-	e.mu.Lock()
-	e.seen = cursor
-	e.mu.Unlock()
 	go func() {
 		defer close(done)
-		defer func() {
-			e.mu.Lock()
-			e.watchEnded = true
-			e.seenChanged.Broadcast()
-			e.mu.Unlock()
-		}()
 		for ctx.Err() == nil {
 			ch, err := e.s.Log().Follow(ctx, cursor)
 			switch {
 			case errors.Is(err, ErrGap):
-				// Fell behind: those events (and their cost) are gone, the
-				// state is not.
+				// Fell behind: the events are gone, the state is not.
+				h.account(e)
 				h.saved(e)
 				cursor = e.s.Log().Last()
-				h.handled(e, cursor)
 				continue
 			case err != nil:
 				return // the log is closed
 			}
 			for ev := range ch {
 				cursor = ev.Seq
-				if ev.Kind == EventTurnEnd && ev.Turn != nil && ev.Turn.CostUSD > 0 {
-					e.mu.Lock()
-					e.spent += ev.Turn.CostUSD
-					e.mu.Unlock()
-					if h.cfg.Budget != nil {
-						h.cfg.Budget.Add(e.spec.ID, ev.Turn.CostUSD)
-					}
-				}
 				switch ev.Kind {
 				case EventApproval, EventApprovalDone, EventTurnEnd, EventExited:
+					if ev.Kind == EventTurnEnd {
+						h.account(e)
+					}
 					h.saved(e)
 				}
-				h.handled(e, cursor)
 			}
 			// The channel ends on ctx, on a closed log, or when this watcher
 			// fell behind; the next Follow tells which.
@@ -291,26 +268,35 @@ func (h *Host) watch(e *entry) {
 	}()
 }
 
-// handled records that the watcher is done with every event up to seq.
-func (h *Host) handled(e *entry, seq int64) {
+// account adds to the host Budget what e's turns cost since the last call.
+func (h *Host) account(e *entry) {
+	if h.cfg.Budget == nil {
+		return
+	}
+	cur := e.s.SpentUSD()
 	e.mu.Lock()
-	e.seen = seq
-	e.seenChanged.Broadcast()
+	d := cur - e.budgeted
+	if d > 0 {
+		e.budgeted = cur
+	}
 	e.mu.Unlock()
+	if d > 0 {
+		h.cfg.Budget.Add(e.spec.ID, d)
+	}
 }
 
-// capErr is the cap that forbids a new turn in e, if any. It first waits
-// for the watcher to count turns that already ended.
-func (h *Host) capErr(ctx context.Context, e *entry) error {
-	e.caughtUp(ctx)
+// capErr is the cap that forbids a new turn in e, if any.
+func (h *Host) capErr(e *entry) error {
+	h.account(e)
+	spent := e.spent()
 	e.mu.Lock()
-	spent, max := e.spent, e.spec.MaxCostUSD
+	max := e.spec.MaxCostUSD
 	e.mu.Unlock()
 	if max > 0 && spent >= max {
 		return &SpendCapError{ID: e.spec.ID, SpentUSD: spent, MaxUSD: max}
 	}
 	if b := h.cfg.Budget; b != nil && b.Exceeded() {
-		return &SpendCapError{ID: e.spec.ID, SpentUSD: b.Spent(), MaxUSD: b.Spent() - b.Remaining(), Host: true}
+		return &SpendCapError{ID: e.spec.ID, SpentUSD: b.Spent(), MaxUSD: b.Max(), Host: true}
 	}
 	return nil
 }
@@ -415,9 +401,7 @@ func (h *Host) List() []Info {
 		e.mu.Lock()
 		spec := e.spec
 		e.mu.Unlock()
-		e.mu.Lock()
-		spent := e.spent
-		e.mu.Unlock()
+		spent := e.spent()
 		out = append(out, Info{
 			SpentUSD: spent,
 			Spec:     spec, State: e.s.State(), Created: e.created,
@@ -476,8 +460,10 @@ func (h *Host) start(ctx context.Context, id string, do func(Session) error, sen
 		return err
 	}
 	e.touch()
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
 	if sends {
-		if err := h.capErr(ctx, e); err != nil {
+		if err := h.capErr(e); err != nil {
 			return err
 		}
 	}
@@ -526,7 +512,21 @@ func (h *Host) makeRoom(ctx context.Context, e *entry) error {
 		if victim == nil {
 			return fmt.Errorf("%w (%d live)", ErrTooManyLive, len(running))
 		}
-		err := victim.s.Stop(ctx)
+		if !victim.opMu.TryLock() {
+			// An operation is starting a turn there: it is busy, not idle.
+			// Wait a moment and look again.
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(10 * time.Millisecond):
+			}
+			continue
+		}
+		var err error
+		if victim.s.State() == StateLive { // still idle now that we hold it
+			err = victim.s.Stop(ctx)
+		}
+		victim.opMu.Unlock()
 		h.saved(victim)
 		if err != nil {
 			return fmt.Errorf("host: stop %s to make room: %w", victim.spec.ID, err)
@@ -553,10 +553,13 @@ func (h *Host) idleLoop() {
 func (h *Host) stopIdle() {
 	for _, e := range h.entries() {
 		if e.s.State() == StateLive && time.Since(e.lastActive()) >= h.cfg.IdleAfter {
-			h.startMu.Lock() // not while a start is choosing who to stop
-			if e.s.State() == StateLive && time.Since(e.lastActive()) >= h.cfg.IdleAfter {
-				_ = e.s.Stop(context.Background())
-				h.saved(e)
+			h.startMu.Lock()      // not while a start is choosing who to stop
+			if e.opMu.TryLock() { // and not while an operation runs on it
+				if e.s.State() == StateLive && time.Since(e.lastActive()) >= h.cfg.IdleAfter {
+					_ = e.s.Stop(context.Background())
+					h.saved(e)
+				}
+				e.opMu.Unlock()
 			}
 			h.startMu.Unlock()
 		}
@@ -593,9 +596,11 @@ func (h *Host) change(id string, f func(*entry) error) error {
 	if err != nil {
 		return err
 	}
+	e.opMu.Lock()
 	e.mu.Lock()
 	err = f(e)
 	e.mu.Unlock()
+	e.opMu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -678,11 +683,13 @@ func (h *Host) Shutdown(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e.stopWatch()
 			pending := e.s.Pending() // Stop withdraws them; keep the list
 			if err := e.s.Stop(ctx); err != nil {
 				errs[i] = fmt.Errorf("%s: %w", e.spec.ID, err)
 			}
+			// After Stop: the interrupted turn's cost is in SpentUSD.
+			e.stopWatch()
+			h.account(e)
 			if err := h.saveWith(e, pending); err != nil {
 				errs[i] = errors.Join(errs[i], fmt.Errorf("%s: save: %w", e.spec.ID, err))
 			}

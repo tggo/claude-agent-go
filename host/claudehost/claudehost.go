@@ -55,6 +55,9 @@ type Session struct {
 	// emit only:
 	model    string  // of the last assistant message, for TurnResult.Model
 	procCost float64 // the running process's total_cost_usd so far
+
+	spentMu sync.Mutex
+	spent   float64 // sum of turn costs
 }
 
 var _ host.Session = (*Session)(nil)
@@ -165,7 +168,13 @@ func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
 	return s.cs.SetPermissionMode(ctx, mode)
 }
 
-func (s *Session) Compact(ctx context.Context) error { return s.cs.Compact(ctx) }
+func (s *Session) Compact(ctx context.Context) error { return s.started(s.cs.Compact(ctx)) }
+
+func (s *Session) SpentUSD() float64 {
+	s.spentMu.Lock()
+	defer s.spentMu.Unlock()
+	return s.spent
+}
 
 func (s *Session) Approve(_ context.Context, id string, d host.Decision) error {
 	return s.approvals.Answer(id, d)
@@ -250,6 +259,9 @@ func (s *Session) emit(e client.Event) {
 			total := he.Turn.CostUSD
 			he.Turn.CostUSD = max(total-s.procCost, 0)
 			s.procCost = total
+			s.spentMu.Lock()
+			s.spent += he.Turn.CostUSD
+			s.spentMu.Unlock()
 		}
 		s.log.Append(he)
 	}

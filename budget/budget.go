@@ -89,6 +89,13 @@ func (t *Tracker) Add(sessionID string, usd float64) {
 	}
 }
 
+// Max returns the cap in USD (0 = unlimited).
+func (t *Tracker) Max() float64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.max
+}
+
 // Spent returns cumulative spend.
 func (t *Tracker) Spent() float64 {
 	t.mu.Lock()
