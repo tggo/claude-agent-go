@@ -302,3 +302,68 @@ func TestHost_PendingApprovalAcrossRestart(t *testing.T) {
 	}
 	t.Logf("closed after restart: %s; marker written only after a new allow", evs[0].Approval.Message)
 }
+
+func turnModel(evs []host.Event) string {
+	for i := len(evs) - 1; i >= 0; i-- {
+		if evs[i].Kind == host.EventTurnEnd {
+			return evs[i].Turn.Model
+		}
+	}
+	return ""
+}
+
+// TestHost_ChangeModelMidSession (scenario S5): the model of a live session
+// changes between turns; the next turn's result names the new model and the
+// agent still remembers the turn before. Changed while the agent is stopped,
+// the new model is used when it starts again.
+func TestHost_ChangeModelMidSession(t *testing.T) {
+	h := claudeHost(t, host.Config{})
+	s, err := h.Create(host.Spec{ID: client.NewSessionID(), WorkDir: t.TempDir(), Model: "haiku"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := s.ID()
+	_, evs := answer(t, h, id, "The code word is HERON-5. Reply OK.")
+	if m := turnModel(evs); !strings.Contains(m, "haiku") {
+		t.Fatalf("first turn model %q", m)
+	}
+	ctx := context.Background()
+	if err := h.SetModel(ctx, id, "sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	got, evs := answer(t, h, id, "What is the code word?")
+	if m := turnModel(evs); !strings.Contains(m, "sonnet") {
+		t.Fatalf("turn after SetModel(sonnet) ran on %q", m)
+	}
+	if got != "HERON-5" {
+		t.Fatalf("after the model change the agent answered %q", got)
+	}
+	if resumedIn(evs) {
+		t.Fatal("the model change restarted the process")
+	}
+	if l := h.List(); l[0].Spec.Model != "sonnet" {
+		t.Fatalf("spec model = %q", l[0].Spec.Model)
+	}
+
+	// Stopped, changed, started again: the new process runs the new model.
+	if err := s.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetModel(ctx, id, "haiku"); err != nil {
+		t.Fatal(err)
+	}
+	got, evs = answer(t, h, id, "What is the code word?")
+	if m := turnModel(evs); !strings.Contains(m, "haiku") || got != "HERON-5" || !resumedIn(evs) {
+		t.Fatalf("after a stopped change: model %q, answer %q, resumed %v", turnModel(evs), got, resumedIn(evs))
+	}
+	if err := h.SetPermissionMode(ctx, id, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetPermissionMode(ctx, id, "bogus"); err == nil {
+		t.Fatal("bogus mode accepted by a live agent")
+	}
+	if err := h.Compact(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("haiku → sonnet live (no restart), → haiku while stopped; memory kept")
+}

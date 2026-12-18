@@ -352,3 +352,34 @@ func TestSessionHistory(t *testing.T) {
 		t.Errorf("ProjectDir %s, transcript dir %s", d, filepath.Dir(p))
 	}
 }
+
+// With no process, SetModel and SetPermissionMode only change what the next
+// start uses.
+func TestSessionSetModelWhileStopped(t *testing.T) {
+	s, _, argLog, _ := newFakeSession(t, SessionConfig{})
+	ctx := context.Background()
+	if err := s.SetModel(ctx, "opus"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPermissionMode(ctx, "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send(ctx, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "start", func() bool { return len(starts(t, argLog)) == 1 })
+	st := starts(t, argLog)[0]
+	if !strings.Contains(st, "--model opus") || !strings.Contains(st, "--permission-mode plan") {
+		t.Fatalf("argv = %s", st)
+	}
+	// A live fake that does not answer control requests: the error comes back.
+	ctx2, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	s.cur.Load().cfg.ControlTimeout = 100 * time.Millisecond
+	if err := s.SetModel(ctx2, "x"); err == nil {
+		t.Fatal("SetModel on a fake that never answers")
+	}
+	if err := s.SetPermissionMode(ctx2, "x"); err == nil {
+		t.Fatal("SetPermissionMode on a fake that never answers")
+	}
+}

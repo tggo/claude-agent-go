@@ -473,3 +473,59 @@ func TestSession_StopDuringTurn(t *testing.T) {
 		t.Fatalf("idle Stop = %v", err)
 	}
 }
+
+// TestSession_ControlModelModeCompact: set_model and set_permission_mode reach
+// the running CLI (the next request uses the new model; an unknown mode is
+// rejected), and Compact shrinks the conversation sent to the model.
+func TestSession_ControlModelModeCompact(t *testing.T) {
+	var mu sync.Mutex
+	var reqs []fakeapi.Request
+	env := fakeClaude(t, func(r fakeapi.Request) fakeapi.Reply {
+		mu.Lock()
+		reqs = append(reqs, r)
+		mu.Unlock()
+		return fakeapi.Text("ok")
+	})
+	s, err := OpenSession(SessionConfig{Config: Config{Model: "haiku", WorkDir: t.TempDir(), Env: env}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	last := func() fakeapi.Request {
+		mu.Lock()
+		defer mu.Unlock()
+		return reqs[len(reqs)-1]
+	}
+	for i := range 3 {
+		if _, err := s.Query(ctx, fmt.Sprint("turn ", i), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := len(last().Messages)
+	if err := s.SetModel(ctx, "sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPermissionMode(ctx, "acceptEdits"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPermissionMode(ctx, "bogus"); err == nil || !strings.Contains(err.Error(), "acceptEdits") {
+		t.Fatalf("bogus mode: %v", err)
+	}
+	if _, err := s.Query(ctx, "after", nil); err != nil {
+		t.Fatal(err)
+	}
+	if m := last().Model; !strings.Contains(m, "sonnet") {
+		t.Fatalf("request model after SetModel = %q", m)
+	}
+	if err := s.Compact(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Query(ctx, "after compact", nil); err != nil {
+		t.Fatal(err)
+	}
+	if after := len(last().Messages); after >= before+2 {
+		t.Fatalf("compact did not shrink the conversation: %d messages before, %d after", before, after)
+	}
+}

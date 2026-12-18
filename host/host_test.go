@@ -417,10 +417,17 @@ func TestHostRestartFromRegistry(t *testing.T) {
 	if _, err := h1.Create(host.Spec{ID: "late"}); !errors.Is(err, host.ErrShutdown) {
 		t.Fatal(err)
 	}
-	_ = os.RemoveAll(dir)
-	if _, err := h2.Create(host.Spec{ID: "c"}); err == nil {
+	// A host with no sessions (no watcher writing), over a registry whose
+	// directory is gone: Create fails.
+	dir2 := t.TempDir()
+	reg2, _ := host.OpenRegistry(dir2)
+	h4, _ := host.New(host.Config{Open: open, Registry: reg2})
+	defer h4.Shutdown(ctx)
+	_ = os.RemoveAll(dir2)
+	if _, err := h4.Create(host.Spec{ID: "c"}); err == nil {
 		t.Fatal("Create with an unwritable registry")
 	}
+	_ = h2.Shutdown(ctx) // its watchers would race the directory removal below
 	var mu sync.Mutex
 	var got []string
 	h3, _ := host.New(host.Config{Open: open, Registry: reg, OnSaveError: func(id string, err error) {
@@ -520,5 +527,33 @@ func TestHostPendingApprovalAcrossRestart(t *testing.T) {
 				t.Fatalf("record still pending: %+v", p)
 			}
 		})
+	}
+}
+
+func TestHostChangeModelAndMode(t *testing.T) {
+	h, made := fakeHost(t, host.Config{})
+	ctx := context.Background()
+	_, _ = h.Create(host.Spec{ID: "a", Model: "m1"})
+	if err := h.SetModel(ctx, "a", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetPermissionMode(ctx, "a", "plan"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SetPermissionMode(ctx, "a", "bogus"); err == nil {
+		t.Fatal("bogus mode")
+	}
+	if err := h.SetModel(ctx, "zz", "m"); !errors.Is(err, host.ErrNotFound) {
+		t.Fatal(err)
+	}
+	if l := h.List(); l[0].Spec.Model != "m2" || l[0].Spec.PermissionMode != "plan" || made["a"].Mode() != "plan" {
+		t.Fatalf("spec = %+v", l[0].Spec)
+	}
+	if err := h.Compact(ctx, "a"); err != nil {
+		t.Fatal(err)
+	}
+	made["a"].HoldBy("t")
+	if err := made["a"].Compact(ctx); !errors.Is(err, host.ErrHeld) {
+		t.Fatal(err)
 	}
 }

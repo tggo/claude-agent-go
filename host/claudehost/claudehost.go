@@ -39,6 +39,8 @@ type Session struct {
 	held     bool  // the last start found the session held elsewhere
 	failed   error // the last start failed for another reason
 	closed   bool
+
+	model string // of the last assistant message, for TurnResult.Model; emit only
 }
 
 var _ host.Session = (*Session)(nil)
@@ -103,6 +105,16 @@ func (s *Session) Reacquire(ctx context.Context) error {
 }
 
 func (s *Session) Interrupt(ctx context.Context) error { return s.cs.Interrupt(ctx) }
+
+func (s *Session) SetModel(ctx context.Context, model string) error {
+	return s.cs.SetModel(ctx, model)
+}
+
+func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
+	return s.cs.SetPermissionMode(ctx, mode)
+}
+
+func (s *Session) Compact(ctx context.Context) error { return s.cs.Compact(ctx) }
 
 func (s *Session) Approve(_ context.Context, id string, d host.Decision) error {
 	return s.approvals.Answer(id, d)
@@ -171,7 +183,15 @@ func (s *Session) canUseTool(ctx context.Context, tool string, input json.RawMes
 }
 
 func (s *Session) emit(e client.Event) {
+	if e.Kind == client.EventStream && e.Stream.IsAssistant() {
+		if m := e.Stream.AssistantMessage(); m != nil && m.Model != "" {
+			s.model = m.Model
+		}
+	}
 	for _, he := range Convert(e) {
+		if he.Kind == host.EventTurnEnd && he.Turn != nil {
+			he.Turn.Model = s.model // the model that wrote this turn's last reply
+		}
 		s.log.Append(he)
 	}
 	if s.onEvent != nil {

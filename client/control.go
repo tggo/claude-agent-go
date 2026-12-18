@@ -223,3 +223,27 @@ func (c *Client) Interrupt(ctx context.Context) error {
 	_, err := c.sendControl(ctx, "interrupt", nil)
 	return err
 }
+
+// SetModel switches the model of the running process (control request
+// set_model); the next model call uses it, also within a running turn. The
+// CLI resolves aliases such as "sonnet" (verified on 2.1.352).
+func (c *Client) SetModel(ctx context.Context, model string) error {
+	_, err := c.sendControl(ctx, "set_model", map[string]any{"model": model})
+	return err
+}
+
+// SetPermissionMode switches the permission mode of the running process
+// (control request set_permission_mode). The CLI rejects an unknown mode
+// with the list of valid ones (verified on 2.1.352: acceptEdits, auto,
+// bypassPermissions, default, dontAsk, plan).
+func (c *Client) SetPermissionMode(ctx context.Context, mode string) error {
+	_, err := c.sendControl(ctx, "set_permission_mode", map[string]any{"mode": mode})
+	return err
+}
+
+// Compact asks the CLI to compact the conversation (the /compact command)
+// and waits for it to finish. The turn it returns has no text; the stream
+// carries a system compact_boundary line.
+func (c *Client) Compact(ctx context.Context) (*Turn, error) {
+	return c.Query(ctx, "/compact", nil)
+}

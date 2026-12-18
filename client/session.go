@@ -238,6 +238,42 @@ func (s *Session) History(opt sessions.HistoryOptions) ([]sessions.Message, erro
 	return msgs, err
 }
 
+// SetModel switches the model: at once in a running process (Client.SetModel),
+// and for every process started later.
+func (s *Session) SetModel(ctx context.Context, model string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.cur.Load(); c != nil && !isDone(c) {
+		if err := c.SetModel(ctx, model); err != nil {
+			return err
+		}
+	}
+	s.cfg.Model = model
+	return nil
+}
+
+// SetPermissionMode switches the permission mode: at once in a running
+// process (Client.SetPermissionMode), and for every process started later.
+// With no process running, the mode is not checked until the next start.
+func (s *Session) SetPermissionMode(ctx context.Context, mode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.cur.Load(); c != nil && !isDone(c) {
+		if err := c.SetPermissionMode(ctx, mode); err != nil {
+			return err
+		}
+	}
+	s.cfg.PermissionMode = mode
+	return nil
+}
+
+// Compact compacts the conversation (starting the process if needed) and
+// waits until it is done.
+func (s *Session) Compact(ctx context.Context) error {
+	_, err := s.Query(ctx, "/compact", nil)
+	return err
+}
+
 // Interrupt stops the running turn, if any.
 func (s *Session) Interrupt(ctx context.Context) error {
 	c := s.cur.Load()

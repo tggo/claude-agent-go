@@ -65,6 +65,13 @@ type Session interface {
 	Log() *EventLog
 	// Interrupt stops the running turn, if any.
 	Interrupt(ctx context.Context) error
+	// SetModel and SetPermissionMode change the session for the rest of its
+	// life: the running agent at once where the provider can, and every
+	// agent started later. Compact shrinks the conversation and returns when
+	// done.
+	SetModel(ctx context.Context, model string) error
+	SetPermissionMode(ctx context.Context, mode string) error
+	Compact(ctx context.Context) error
 	// Approve answers a pending approval. ErrUnknownApproval if it is not
 	// pending.
 	Approve(ctx context.Context, id string, d Decision) error

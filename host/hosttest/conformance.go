@@ -105,6 +105,44 @@ func Run(t *testing.T, open func(t *testing.T) host.Session) {
 		}
 	})
 
+	t.Run("model, mode, compact", func(t *testing.T) {
+		s := open(t)
+		defer s.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		ch, err := s.Events(ctx, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Send(ctx, "hello"); err != nil {
+			t.Fatal(err)
+		}
+		until(t, ch, host.EventTurnEnd)
+		if err := s.SetModel(ctx, "sonnet"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetPermissionMode(ctx, "acceptEdits"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetPermissionMode(ctx, "no-such-mode"); err == nil {
+			t.Fatal("an unknown permission mode was accepted")
+		}
+		if err := s.Send(ctx, "after the change"); err != nil {
+			t.Fatal(err)
+		}
+		evs := until(t, ch, host.EventTurnEnd)
+		if m := evs[len(evs)-1].Turn.Model; !strings.Contains(m, "sonnet") {
+			t.Fatalf("turn model after SetModel(sonnet) = %q", m)
+		}
+		if err := s.Compact(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Send(ctx, "after compact"); err != nil {
+			t.Fatal(err)
+		}
+		until(t, ch, host.EventTurnEnd)
+	})
+
 	t.Run("stop keeps the session", func(t *testing.T) {
 		s := open(t)
 		defer s.Close()

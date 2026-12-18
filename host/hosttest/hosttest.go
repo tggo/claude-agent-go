@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -30,7 +31,9 @@ type Session struct {
 	turns    sync.WaitGroup
 	turnCtx  context.Context // shared by running turns; Interrupt cancels it
 	cancel   context.CancelFunc
-	heldBy   *string  // shared "lock"; non-nil and != id = held
+	heldBy   *string // shared "lock"; non-nil and != id = held
+	model    string
+	mode     string
 	Messages []string // what was sent, in order (read under Lock)
 }
 
@@ -152,7 +155,10 @@ func (s *Session) turn(ctx context.Context, text string) {
 	} else {
 		s.log.Append(host.Event{Kind: host.EventText, Text: "echo: " + text})
 	}
-	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text}})
+	s.mu.Lock()
+	model := s.model
+	s.mu.Unlock()
+	s.log.Append(host.Event{Kind: host.EventTurnEnd, Turn: &host.TurnResult{IsError: ctx.Err() != nil, Text: "echo: " + text, Model: model}})
 	s.mu.Lock()
 	if s.state == host.StateBusy {
 		s.state = host.StateLive
@@ -168,6 +174,43 @@ func (s *Session) Interrupt(context.Context) error {
 	if cancel != nil {
 		cancel()
 	}
+	return nil
+}
+
+// Modes are the permission modes the fake accepts.
+var Modes = []string{"acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan"}
+
+func (s *Session) SetModel(_ context.Context, model string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.model = model
+	return nil
+}
+
+func (s *Session) SetPermissionMode(_ context.Context, mode string) error {
+	if !slices.Contains(Modes, mode) {
+		return fmt.Errorf("hosttest: unknown permission mode %q", mode)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.mode = mode
+	return nil
+}
+
+// Mode is the permission mode last set.
+func (s *Session) Mode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode
+}
+
+func (s *Session) Compact(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.start(); err != nil {
+		return err
+	}
+	s.log.Append(host.Event{Kind: host.EventOther, Text: "compacted"})
 	return nil
 }
 

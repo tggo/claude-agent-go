@@ -176,21 +176,29 @@ func (h *Host) watch(e *entry) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	e.stopWatch = func() { cancel(); <-done }
+	cursor := e.s.Log().Last() // now, so no event after this call is missed
 	go func() {
 		defer close(done)
 		for ctx.Err() == nil {
-			ch, err := e.s.Log().Follow(ctx, e.s.Log().Last())
-			if err != nil {
+			ch, err := e.s.Log().Follow(ctx, cursor)
+			switch {
+			case errors.Is(err, ErrGap):
+				// Fell behind: the events are gone, the state is not.
+				h.saved(e)
+				cursor = e.s.Log().Last()
+				continue
+			case err != nil:
 				return // the log is closed
 			}
 			for ev := range ch {
+				cursor = ev.Seq
 				switch ev.Kind {
 				case EventApproval, EventApprovalDone, EventTurnEnd, EventExited:
 					h.saved(e)
 				}
 			}
 			// The channel ends on ctx, on a closed log, or when this watcher
-			// fell behind; then follow on from the newest event.
+			// fell behind; the next Follow tells which.
 		}
 	}()
 }
@@ -408,6 +416,52 @@ func (h *Host) stopIdle() {
 			h.startMu.Unlock()
 		}
 	}
+}
+
+// SetModel changes a session's model (see Session.SetModel) and records it
+// in its Spec.
+func (h *Host) SetModel(ctx context.Context, id, model string) error {
+	return h.change(id, func(e *entry) error {
+		if err := e.s.SetModel(ctx, model); err != nil {
+			return err
+		}
+		e.spec.Model = model
+		return nil
+	})
+}
+
+// SetPermissionMode changes a session's permission mode (see
+// Session.SetPermissionMode) and records it in its Spec.
+func (h *Host) SetPermissionMode(ctx context.Context, id, mode string) error {
+	return h.change(id, func(e *entry) error {
+		if err := e.s.SetPermissionMode(ctx, mode); err != nil {
+			return err
+		}
+		e.spec.PermissionMode = mode
+		return nil
+	})
+}
+
+// change runs f on a session's entry under its lock, then saves it.
+func (h *Host) change(id string, f func(*entry) error) error {
+	e, err := h.entry(id)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	err = f(e)
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	h.saved(e)
+	return nil
+}
+
+// Compact compacts a session's conversation, starting its agent if needed
+// (making room under MaxLive first).
+func (h *Host) Compact(ctx context.Context, id string) error {
+	return h.start(ctx, id, func(s Session) error { return s.Compact(ctx) }, true)
 }
 
 // Remove closes a session for good and forgets it.
